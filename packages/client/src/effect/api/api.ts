@@ -2134,6 +2134,7 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
+        | "session.step.progress"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"

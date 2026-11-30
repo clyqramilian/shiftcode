@@ -1859,6 +1859,22 @@ export type SessionUsageUpdated = {
   data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
 }
 
+export type SessionStepProgress = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.step.progress"
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    total: number
+    cache: number
+    processed: number
+    time: number
+  }
+}
+
 export type SessionTextDelta = {
   id: EventID
   created: number
@@ -3140,6 +3156,7 @@ export type V2Event =
   | SessionStepStarted
   | SessionStepFirstToken
   | SessionStepStreamed
+  | SessionStepProgress
   | SessionStepEnded
   | SessionStepFailed
   | SessionTextStarted
@@ -4712,6 +4729,7 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
+        | "session.step.progress"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"
