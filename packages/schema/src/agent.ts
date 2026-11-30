@@ -59,6 +59,9 @@ export const Info = Schema.Struct({
             { action: "read", resource: "*.env", effect: "ask" },
             { action: "read", resource: "*.env.*", effect: "ask" },
             { action: "read", resource: "*.env.example", effect: "allow" },
+            // shiftcode: each Claude Code run uses the user's Claude plan or API key, so ask first. Allow it in
+            // the config to skip the prompt.
+            { action: "claude_code", resource: "*", effect: "ask" },
           ],
         }) satisfies Info,
     })),

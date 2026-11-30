@@ -184,6 +184,12 @@ describe("Agent", () => {
       )
       for (const action of AgentPlugin.SHIFTCODE_LEAN_DENY)
         expect(Permission.evaluate(action, "*", permissions).effect).toBe("deny")
+      // Claude Code runs use the user's Claude plan, so every agent that can reach the tool asks first.
+      expect(Permission.evaluate("claude_code", "/project", permissions).effect).toBe("ask")
+      const general = yield* agent.get(Agent.ID.make("general"))
+      expect(Permission.evaluate("claude_code", "/project", general?.permissions ?? []).effect).toBe("ask")
+      const readOnly = yield* agent.get(Agent.ID.make("explore"))
+      expect(Permission.evaluate("claude_code", "/project", readOnly?.permissions ?? []).effect).toBe("deny")
       expect(
         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), permissions).effect,
       ).toBe("allow")

@@ -9,7 +9,7 @@ import { Agent } from "../agent.js"
 // action brings a tool back.
 export const SHIFTCODE_LEAN_DENY = ["skill", "generate_image", "generate_video"] as const
 
-const PROMPT_EXPLORE =`You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
+const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
 Guidelines:
 - Your role is EXCLUSIVELY to search and analyze

@@ -140,8 +140,11 @@ key like any other Claude Code session.
 - `list` shows the Claude Code sessions started from the current shiftcode session; `stop` ends a running one.
 
 Claude Code starts without shiftcode's context, so the agent describes the task fully. In `default` mode it
-cannot use tools that need approval. `SHIFTCODE_CLAUDE_BIN` points the tool at another `claude` binary. To turn
-the tool off, deny it: `{ "permissions": [{ "action": "claude_code", "resource": "*", "effect": "deny" }] }`.
+cannot use tools that need approval. `SHIFTCODE_CLAUDE_BIN` points the tool at another `claude` binary.
+
+Every run asks for your approval first, since it uses your Claude plan or API key. To skip the prompt, allow it:
+`{ "permissions": [{ "action": "claude_code", "resource": "*", "effect": "allow" }] }`; to turn the tool off, use
+`"effect": "deny"`.
 
 ## Measuring
 
