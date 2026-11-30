@@ -66,6 +66,11 @@ describe("MoEShiftPlugin", () => {
         name: "qwen-local",
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 131_072, output: 32_768 },
+        variants: [
+          { id: "none", body: { chat_template_kwargs: { enable_thinking: false } } },
+          { id: "low", body: { thinking_budget_tokens: 1_024 } },
+          { id: "medium", body: { thinking_budget_tokens: 4_096 } },
+        ],
       })
       // MoEShift's default context size when the model sets none.
       expect(yield* models.get(providerID, Model.ID.make("small-local"))).toMatchObject({
@@ -76,7 +81,7 @@ describe("MoEShiftPlugin", () => {
     }),
   )
 
-  it.effect("applies MoEShift's defaults", () =>
+  it.effect("applies MoEShift's defaults and leaves out budgets that don't fit the output limit", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
@@ -87,6 +92,7 @@ describe("MoEShiftPlugin", () => {
       expect((yield* providers.get(providerID))?.settings?.baseURL).toBe("http://127.0.0.1:8080/v1")
       const model = yield* models.get(providerID, Model.ID.make("tiny"))
       expect(model?.limit).toEqual({ context: 8_192, output: 2_048 })
+      expect(model?.variants.map((variant) => String(variant.id))).toEqual(["none", "low"])
     }),
   )
 
@@ -155,6 +161,7 @@ describe("MoEShiftPlugin", () => {
                       "qwen-local": {
                         name: "Qwen",
                         limit: { context: 65_536 },
+                        variants: [{ id: "none", body: { chat_template_kwargs: { enable_thinking: true } } }],
                       },
                     },
                   },
@@ -169,6 +176,9 @@ describe("MoEShiftPlugin", () => {
       expect(provider?.settings?.baseURL).toBe("http://studio.local:8080/v1")
       const model = yield* models.get(providerID, Model.ID.make("qwen-local"))
       expect(model).toMatchObject({ name: "Qwen", limit: { context: 65_536, output: 32_768 } })
+      expect(model?.variants.find((variant) => variant.id === "none")?.body).toEqual({
+        chat_template_kwargs: { enable_thinking: true },
+      })
       expect((yield* models.default())?.id).toBe(Model.ID.make("small-local"))
     }),
   )
