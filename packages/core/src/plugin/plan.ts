@@ -35,7 +35,7 @@ export const Plugin = define({
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
         // shiftcode: the same tools as Build, so switching between them keeps MoEShift's cached prompt.
-        item.permissions.push(...AgentPlugin.leanDeny())
+        item.permissions.push(...AgentPlugin.leanDeny(ctx.app))
       })
     })
 
