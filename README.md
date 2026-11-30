@@ -142,6 +142,30 @@ A server is started only when it does not already answer (LM Studio on port 1234
 runs detached and keeps serving after shiftcode exits; its output goes to `~/.local/state/shiftcode/<name>.log`.
 MoEShift needs an existing configuration, since its setup wizard cannot run in the background.
 
+### Long prompt reads
+
+MoEShift reads an uncached prompt at roughly 30–200 tokens per second, so a long session or a changed system
+prompt can take minutes before the first token. For a provider whose `baseURL` is on this machine (`127.0.0.1`,
+`localhost` or `[::1]`), shiftcode:
+
+- waits for the server without a header timeout. opencode gives up after 5 minutes and retries from the start,
+  so a prompt over about 40,000 tokens never finished. A `headerTimeout` in the provider options still applies.
+- asks OpenAI-compatible servers to stream their progress (`"return_progress": true` in the request), and shows
+  it beside the spinner until the answer starts: tokens read of tokens to read, without the cached ones, the
+  percentage and the time left at the rate so far, for example `Prompt 23.0K/46.0K · 50% · 2m 46s left`.
+
+To turn progress off for a server that rejects the field, set it in the provider or model options:
+
+```json
+{ "provider": { "moeshift": { "options": { "baseURL": "http://127.0.0.1:8080/v1", "return_progress": false } } } }
+```
+
+`"session": { "prompt_progress": false }` in `~/.config/shiftcode/cli.json` hides the display only.
+
+MoEShift's own `timeout` (600 s by default) counts until the first chunk it sends. With progress on, that is the
+first progress chunk, sent as soon as the read starts, so the setting only matters when progress is off; then a
+read longer than the timeout fails on the server side, and raising it in MoEShift's configuration helps.
+
 ### Claude Code sessions
 
 The `claude_code` tool lets a shiftcode agent hand a task to Claude Code and continue it later. It runs the
