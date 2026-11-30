@@ -82,6 +82,11 @@ export interface Interface extends State.Transformable<Editor> {
   readonly available: (types?: readonly Model.Type[]) => Effect.Effect<readonly Info[]>
   readonly default: () => Effect.Effect<Info | undefined>
   readonly small: (providerID: Provider.ID) => Effect.Effect<Info | undefined>
+  /**
+   * shiftcode: the preferred free OpenCode model that is available now, with at least `minContext` tokens of
+   * context. Free models come and go, so this is looked up instead of named.
+   */
+  readonly free: (input?: { readonly minContext?: number }) => Effect.Effect<Info | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Model") {}
@@ -325,6 +330,18 @@ const layer = Layer.effect(
         return ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"].flatMap(
           (family) => models.find((model) => model.family === family) ?? [],
         )[0]
+      }),
+      free: Effect.fn("Model.free")(function* (input) {
+        const value = yield* read()
+        const models = value.available.filter(
+          (model) =>
+            model.providerID === Provider.ID.opencode &&
+            model.status === "active" &&
+            model.cost.every((cost) => cost.input === 0 && cost.output === 0) &&
+            supportsText(model) &&
+            (model.limit.context ?? 0) >= (input?.minContext ?? 0),
+        )
+        return PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])[0] ?? models[0]
       }),
     })
   }),

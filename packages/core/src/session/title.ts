@@ -1,11 +1,12 @@
 export * as SessionTitle from "./title.js"
 
-import { isDeepStrictEqual } from "node:util"
 import { LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import { isDeepStrictEqual } from "node:util"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
+import { App } from "../app.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -33,6 +34,20 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 
 const truncate = (value: string) =>
   value.length <= MAX_LENGTH ? value : `${TextBoundary.head(value, MAX_LENGTH - 3)}...`
+const LOCAL_TITLE_LENGTH = 60
+/** The first line of the message, cut at a word boundary, with its first letter capitalized. */
+export const localTitle = (text: string) => {
+  const line = text
+    .split("\n")
+    .map((item) => item.replace(/\s+/g, " ").trim())
+    .find((item) => item.length > 0)
+  if (!line) return
+  const cut =
+    line.length <= LOCAL_TITLE_LENGTH
+      ? line
+      : `${line.slice(0, LOCAL_TITLE_LENGTH).replace(/\s+\S*$/, "").replace(/[\s,;:.-]+$/, "")}…`
+  return cut.charAt(0).toUpperCase() + cut.slice(1)
+}
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
 const messagePrompt = (text: string, currentTitle?: string) =>
   `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
@@ -56,6 +71,7 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
+    const app = yield* App.Service
 
     const attempt = Effect.fn("SessionTitle.attempt")(function* (input: {
       readonly session: SessionSchema.Info
@@ -149,11 +165,25 @@ export const layer = Layer.effect(
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
       if (!selection) return
-      const title =
-        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
-        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
-          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
-          : undefined)
+      // shiftcode: on a local model a title request costs as much as a short answer and holds the
+      // server's single slot. Release builds ask a model only when it is a different one from the
+      // session's (`agents.title.model`, `small_model` in a V1 config, or a known small model of the
+      // same provider), and otherwise name the session from its first message. The session's model
+      // writes titles only when it is named as the title model: a title model that cannot be resolved
+      // falls back to it, and that must not land on the local model.
+      const primary = selection.primary?.ref
+      const sessionModel = (ref: { readonly providerID: string; readonly id: string }) =>
+        primary !== undefined && ref.providerID === primary.providerID && ref.id === primary.id
+      const wanted = selection.agent.model
+      const title = !App.shiftcodeDefaults(app)
+        ? ((yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+          (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+            ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
+            : undefined))
+        : sessionModel(selection.selected.ref) && !(wanted && sessionModel(wanted))
+          ? localTitle(firstUser.text)
+          : ((yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+            localTitle(firstUser.text))
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
@@ -176,5 +206,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, llmClient, SessionContext.node, SessionStore.node, Database.node],
+  deps: [Bus.node, llmClient, SessionContext.node, SessionStore.node, Database.node, App.node],
 })

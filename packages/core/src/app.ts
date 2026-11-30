@@ -19,6 +19,13 @@ export function make(input: Partial<Info> = {}): Info {
   }
 }
 
+/**
+ * shiftcode release builds (channel `shiftcode`, set by script/shiftcode/install.sh) default to fewer model
+ * requests: sessions are named from their first message and compaction writes no background summary.
+ * Tests and dev runs keep opencode's defaults.
+ */
+export const shiftcodeDefaults = (app: Info) => app.channel === "shiftcode"
+
 export function useragent(app: Info) {
   return `opencode/${app.channel}/${app.version}/${app.name}`
 }

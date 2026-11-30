@@ -20,6 +20,7 @@ import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
+import { App } from "../app.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { llmClient } from "../effect/app-node-platform.js"
@@ -257,6 +258,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const agents = yield* Agent.Service
+    const app = yield* App.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
@@ -287,10 +289,18 @@ export const layer = Layer.effect(
       native: boolean,
     ) {
       const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      // shiftcode: without a configured compaction model, summarize with a free OpenCode model whose window
+      // holds the whole session, so the local model's single slot stays free.
+      const free =
+        agent && !agent.model && App.shiftcodeDefaults(app)
+          ? yield* catalog.free({ minContext: context.model.limit.context ?? total(estimatePrompt(context)) })
+          : undefined
+      const ref = agent?.model ?? (free && Model.Ref.make({ providerID: free.providerID, id: free.id }))
       const model =
-        (agent?.model &&
+        (agent &&
+          ref &&
           (yield* models
-            .resolve({ ...context.session, model: agent.model }, catalog.available, {
+            .resolve({ ...context.session, model: ref }, catalog.available, {
               kind: "compaction",
               agent: agent.id,
             })
@@ -335,7 +345,15 @@ export const layer = Layer.effect(
         ? Effect.succeed(swapped)
         : native
           ? compactNatively(selected, budget, settings.keep)
-          : summarize(selected, budget, settings.keep)
+          : model.context === context
+            ? summarize(selected, budget, settings.keep)
+            : // shiftcode: a separate summary model (a free OpenCode model) may be unavailable; the session's own
+              // model still compacts.
+              summarize(selected, budget, settings.keep).pipe(
+                Effect.catch(() =>
+                  summarize(trigger, Math.min(budget, calculateCeiling(context.model.limit, settings.buffer)), settings.keep),
+                ),
+              )
       return yield* compaction.pipe(
         Effect.matchEffect({
           onSuccess: (result) => publish(selected, result),
@@ -400,6 +418,9 @@ export const layer = Layer.effect(
       if (age > cacheLifetime(context.model.cache?.ttl) - CACHE_MARGIN) return
 
       const model = yield* selectModel(context, settings.buffer, false)
+      // shiftcode: a background summary on the session's own model would compete with the session for a local
+      // server's single slot; only one on a separate model runs ahead.
+      if (App.shiftcodeDefaults(app) && model.context === context) return
       const usage: SessionUsage.Recorded[] = []
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
@@ -1004,6 +1025,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    App.node,
     Bus.node,
     Database.node,
     Flag.node,
