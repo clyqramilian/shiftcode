@@ -3,7 +3,7 @@ import { For, type JSX } from "solid-js"
 import { useTerminalDimensions } from "@opentui/solid"
 import { useTheme } from "../context/theme"
 import { tint } from "../theme/color"
-import { go, logo } from "../logo"
+import { logo, mark } from "../logo"
 
 export function Logo() {
   const theme = useTheme()
@@ -52,15 +52,15 @@ export function Logo() {
   return (
     <box>
       {dimensions().height < 12 ? null : dimensions().width < 22 ? (
-        <For each={go.right.slice(1)}>
-          {(line) => <box flexDirection="row">{renderLine(line, theme.text.base, true)}</box>}
+        <For each={mark.slice(1)}>
+          {(line) => <box flexDirection="row">{renderLine(line, theme.text.action.primary.base, true)}</box>}
         </For>
       ) : dimensions().width < 44 ? (
         <>
-          <For each={logo.left.slice(1)}>
-            {(line) => <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>}
+          <For each={logo.left.slice(0, -1)}>
+            {(line) => <box flexDirection="row">{renderLine(line, theme.text.action.primary.base, false)}</box>}
           </For>
-          <For each={logo.right}>
+          <For each={logo.right.slice(1)}>
             {(line) => <box flexDirection="row">{renderLine(line, theme.text.base, true)}</box>}
           </For>
         </>
@@ -68,7 +68,7 @@ export function Logo() {
         <For each={logo.left}>
           {(line, index) => (
             <box flexDirection="row" gap={1}>
-              <box flexDirection="row">{renderLine(line, theme.text.muted, false)}</box>
+              <box flexDirection="row">{renderLine(line, theme.text.action.primary.base, false)}</box>
               <box flexDirection="row">{renderLine(logo.right[index()], theme.text.base, true)}</box>
             </box>
           )}

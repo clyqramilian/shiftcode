@@ -12,6 +12,12 @@ export default Runtime.handler(
   Effect.fn("cli.upgrade")(
     function* (input) {
       intro("Upgrade")
+      // shiftcode is built from source; opencode's upgrade path would install opencode over it.
+      if (Updater.SHIFTCODE) {
+        log.warn("shiftcode is built from source. Pull the repository and rebuild with script/shiftcode/install.sh.")
+        outro("Nothing to do")
+        return
+      }
       const updater = yield* Updater.Service
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
       if (!method)
