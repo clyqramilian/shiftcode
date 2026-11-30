@@ -1101,6 +1101,35 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  // shiftcode: llama.cpp's `return_progress` chunks, as MoEShift streams them before any output.
+  it.effect("turns prompt_progress chunks into prompt progress events and ignores malformed ones", () =>
+    Effect.gen(function* () {
+      const progress = (value: unknown) => ({
+        ...deltaChunk({ role: "assistant", content: null }),
+        prompt_progress: value,
+      })
+      const body = sseEvents(
+        progress({ total: 9000, cache: 3000, processed: 3000, time_ms: 0 }),
+        progress({ total: 9000, cache: 3000, processed: 6000, time_ms: 21000 }),
+        progress({ total: "many" }),
+        deltaChunk({ content: "Hi" }),
+        deltaChunk({}, "stop"),
+      )
+      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.text).toBe("Hi")
+      expect(response.events.filter(LLMEvent.is.promptProgress)).toEqual([
+        { type: "prompt-progress", total: 9000, cache: 3000, processed: 3000, timeMs: 0 },
+        { type: "prompt-progress", total: 9000, cache: 3000, processed: 6000, timeMs: 21000 },
+      ])
+      expect(response.events.slice(0, 3).map((event) => event.type)).toEqual([
+        "prompt-progress",
+        "prompt-progress",
+        "step-start",
+      ])
+    }),
+  )
+
   it.effect("parses text and usage stream fixtures", () =>
     Effect.gen(function* () {
       const body = sseEvents(
