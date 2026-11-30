@@ -66,6 +66,11 @@ export interface Loaded {
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  /**
+   * shiftcode: `select` for a Session that is not stored, such as the one a prompt warm-up stands in for. It reads
+   * the same sources, so the warm-up's system prompt and tools match the first request of a new Session.
+   */
+  readonly selectUnsaved: (session: SessionSchema.Info) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   readonly resolveModel: (
@@ -162,7 +167,11 @@ const layer = Layer.effect(
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
+      return yield* selectUnsaved(session)
+    })
 
+    const selectUnsaved = Effect.fn("SessionContext.selectUnsaved")(function* (session: SessionSchema.Info) {
+      const sessionID = session.id
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
@@ -249,7 +258,7 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ select, load, resolveModel, selectTitle, request })
+    return Service.of({ select, selectUnsaved, load, resolveModel, selectTitle, request })
   }),
 )
 
