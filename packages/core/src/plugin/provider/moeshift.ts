@@ -49,7 +49,7 @@ export function make(file = configPath(), interval: Duration.Input = "30 seconds
       const loaded = { text: undefined as string | undefined, server: undefined as ReturnType<typeof server> }
 
       // Registered before the config provider plugin, so a `moeshift` provider in the user's config overlays this
-      // one: its baseURL, package, model names and limits win wherever it sets them.
+      // one: its baseURL, package, model names, limits and variants win wherever it sets them.
       yield* ctx.provider.transform((providers) => {
         const current = loaded.server
         if (!current) return
@@ -65,6 +65,7 @@ export function make(file = configPath(), interval: Duration.Input = "30 seconds
             model.name = spec.id
             model.capabilities = { tools: true, input: ["text"], output: ["text"] }
             model.limit = { context: spec.context, output: spec.output }
+            model.variants = variants(spec.output)
           })
       })
 
@@ -107,4 +108,22 @@ function server(text: string) {
   // A server bound to every interface is reached on loopback.
   const host = file.host === undefined || file.host === "0.0.0.0" ? HOST : file.host
   return { baseURL: `http://${host}:${file.port ?? PORT}/v1`, models }
+}
+
+/**
+ * Generation runs at about 14 tokens/s, so thinking is most of a step's wall time. These variants only change the
+ * request body, never the prompt the server caches: `none` turns thinking off, `low` and `medium` cap it.
+ */
+function variants(output: number) {
+  return [
+    { id: Model.VariantID.make("none"), body: { chat_template_kwargs: { enable_thinking: false } } },
+    ...(
+      [
+        ["low", 1_024],
+        ["medium", 4_096],
+      ] as const
+    )
+      .filter(([, budget]) => budget < output)
+      .map(([id, budget]) => ({ id: Model.VariantID.make(id), body: { thinking_budget_tokens: budget } })),
+  ]
 }
