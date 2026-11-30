@@ -16,6 +16,14 @@ ${hasMoreTools ? `The catalog is partial. Before calling a tool that is not list
 
 ## Code Mode tools (call only inside \`execute\`)`
 
+// shiftcode: the release builds' section names the namespaces and how to search them, and lists no signature.
+// prettier-ignore
+const compactPrompt = `# Code Mode
+
+The namespaces below hold more tools. They work only as JavaScript inside the \`execute\` tool; call your other tools directly. Find one inside \`execute\` with \`await search("words")\` or \`search({ query, namespace, limit, offset })\`, which returns \`{ items: [{ path, description, signature }], remaining, next }\`. Call it by its \`path\`, as in \`await tools.ns.tool_name({ ... })\`. Do not guess tool names.
+
+## Code Mode namespaces`
+
 // Sent once, when tools arrive that the catalog cannot list in full, so the model learns about `search`.
 // prettier-ignore
 const searchNote = `You can also look up tools that aren't listed with the global \`search(...)\` function inside \`execute\`. Before calling a tool that is not listed, find it this way. Do not guess tool names. Each result's \`path\` is the complete call expression: write it out as code, for example \`await tools.ns.tool_name({ ... })\`. Do not use it as a key such as \`tools[path]\`.
@@ -24,9 +32,10 @@ const searchNote = `You can also look up tools that aren't listed with the globa
 
 const UPDATE_BUDGET = 1_000
 
-export function render(catalog: CodeModeCatalog.Summary) {
+export function render(catalog: CodeModeCatalog.Summary, compact = false) {
   if (catalog.total === 0)
     return "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
+  if (compact) return [compactPrompt, "", ...catalog.namespaces.map(compactLine)].join("\n")
 
   const tools = catalog.namespaces.flatMap((namespace) => {
     return [CodeModeCatalog.namespaceLine(namespace), ...namespace.entries.map((entry) => entry.line)]
@@ -44,10 +53,11 @@ export function update(
   previous: CodeModeCatalog.Summary,
   current: CodeModeCatalog.Summary,
   lookup: (path: string) => CodeModeCatalog.Listing | undefined,
+  compact = false,
 ) {
   const replacement = `The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.
 
-${render(current)}`
+${render(current, compact)}`
   if (current.total === 0 || previous.total === 0) return replacement
 
   const namespaces = Instructions.diffByKey(
@@ -75,7 +85,11 @@ ${render(current)}`
       const listing = lookup(entry.path)
       return listing === undefined || listing.line === entry.line ? [] : [listing]
     })
-  const budget = complete(current) ? Infinity : UPDATE_BUDGET / (restated.length + (added.length > 0 ? 1 : 0) || 1)
+  const budget = compact
+    ? 0
+    : complete(current)
+      ? Infinity
+      : UPDATE_BUDGET / (restated.length + (added.length > 0 ? 1 : 0) || 1)
 
   const parts = ["The Code Mode tool catalog has changed."]
   if (restated.length > 0) {
@@ -83,6 +97,7 @@ ${render(current)}`
       [
         "New tools are available:",
         ...restated.map((namespace) => {
+          if (compact) return compactLine(namespace)
           const shown = fit(namespace.tools, lookup, budget)
           return [CodeModeCatalog.namespaceLine(namespace, shown.length), ...shown.map((entry) => entry.line)].join(
             "\n",
@@ -126,6 +141,13 @@ ${render(current)}`
   return replacement
 }
 
+// A namespace's tool count and the first sentence of its description.
+function compactLine(namespace: CodeModeCatalog.NamespaceSummary) {
+  const count = namespace.tools.length === 1 ? "1 tool" : `${namespace.tools.length} tools`
+  const description = namespace.description?.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? namespace.description
+  return `- ${namespace.name} (${count})${description === undefined ? "" : ` // ${description}`}`
+}
+
 function complete(catalog: CodeModeCatalog.Summary) {
   return catalog.namespaces.every((namespace) => namespace.entries.length === namespace.tools.length)
 }
@@ -151,17 +173,23 @@ function fit(
 const key = Instructions.Key.make("core/codemode")
 const codec = Schema.toCodecJson(CodeModeCatalog.Summary)
 
-export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List => {
-  const catalog = inventory === undefined ? Instructions.removed : CodeModeCatalog.summarize(inventory)
+export const make = (inventory?: CodeModeCatalog.Inventory, options: { compact?: boolean } = {}): Instructions.List => {
+  const compact = options.compact === true
+  const catalog = inventory === undefined ? Instructions.removed : CodeModeCatalog.summarize(inventory, { compact })
   return Instructions.make({
     key,
     codec,
     read: Effect.succeed(catalog),
     render: {
-      initial: render,
+      initial: (current) => render(current, compact),
       // Rendered once, against the inventory that produced `current`, and stored with the update.
       changed: (previous, current) =>
-        update(previous, current, inventory === undefined ? () => undefined : CodeModeCatalog.lookup(inventory)),
+        update(
+          previous,
+          current,
+          inventory === undefined ? () => undefined : CodeModeCatalog.lookup(inventory),
+          compact,
+        ),
       removed: () =>
         "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
     },
