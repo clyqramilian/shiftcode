@@ -208,6 +208,32 @@ node script/shiftcode/trace-proxy.mjs 8090 http://127.0.0.1:8080 trace.jsonl
 
 Point the harness at `http://127.0.0.1:8090/v1` and read `trace.jsonl`.
 
+`script/shiftcode/cache-probe.mjs` talks to MoEShift directly and measures how many prompt tokens it reads
+again at each kind of boundary shiftcode produces, from the server's own `timings` (`prompt_n` read,
+`cache_n` reused) and `usage.prompt_tokens`:
+
+```sh
+node script/shiftcode/cache-probe.mjs http://127.0.0.1:8080/v1   # model: the first one /v1/models lists
+```
+
+It sends a conversation shaped like shiftcode's (a system prompt of a few thousand characters, five tools,
+streaming, assistant messages replayed with their `reasoning_content` and tool calls, a file read early on so
+the whole conversation is much larger than the last turn) with a short output cap, and prints one line per
+case: a tool-loop step, a new user message after a turn with reasoning, a harness notice sent as a user
+message (how subagent results and system updates arrive), the history with `reasoning_content` left out,
+a warm-up followed by a different conversation with the same system prompt and tools, and a changed tool
+list, which always reads everything and calibrates the rest. For example:
+
+```
+new user message after reasoning     read 3,895 of 3,895 tokens again (reused 0, 39.0 s): whole conversation
+first request after warm-up          read 23 of 1,367 tokens again (reused 1,344, 0.2 s): only the new part
+```
+
+Each case is measured against the request just before it. Qwen-family chat templates render `<think>` blocks
+only for assistant messages after the latest user message, so a new user message can change earlier turns
+and force a full read; the probe shows whether it does on the model you run. A run takes a few minutes and
+replaces the conversation MoEShift has cached.
+
 ## Benchmark
 
 Measured 2026-11-30 on the M6 MacBook with Qwen 3.8 Flash Next on MoEShift, with one warmed server and
