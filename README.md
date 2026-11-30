@@ -44,6 +44,28 @@ shiftcode reads `~/.config/shiftcode/shiftcode.json` (or `.jsonc`), and per proj
 `.shiftcode/`. The format is opencode's. Its data lives under `~/.local/share/shiftcode`, so it never shares
 sessions, a database or a background service with an installed opencode.
 
+### MoEShift
+
+MoEShift needs no configuration in shiftcode. shiftcode reads MoEShift's own config file
+(`$XDG_CONFIG_HOME/moeshift/config.json`, else `~/.config/moeshift/config.json`) and offers each model in it as
+`moeshift/<alias>`, under "MoEShift (local)":
+
+- at the file's `host` and `port` (default `127.0.0.1:8080`);
+- with each model's `ctx-size` (default 65536) as its context size, so automatic compaction starts before the
+  server's window is full;
+- with an output limit of a quarter of that, at most 32768 tokens;
+- with the [thinking variants](#thinking).
+
+When no `model` is configured, the first model in the file is the default, so a first prompt never goes to a cloud
+model by accident. The file is read again every 30 seconds, so a model added to MoEShift appears without a restart.
+Without the file, or with one that is not valid or lists no models, there is no MoEShift provider.
+
+### Overriding the MoEShift provider
+
+A `moeshift` provider in your config still works, and whatever it sets wins: another server address, a context
+size, a name, more variants. Written out in full, which is what a server on another machine needs, it looks like
+this:
+
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
@@ -56,7 +78,7 @@ sessions, a database or a background service with an installed opencode.
       "models": {
         "qwen-3.8-flash-next-rco-gsq-iq3-xxs": {
           "name": "Qwen 3.8 Flash Next (125B)",
-          "limit": { "context": 262144, "output": 32768 }
+          "limit": { "context": 65536, "output": 16384 }
         }
       }
     }
@@ -64,7 +86,8 @@ sessions, a database or a background service with an installed opencode.
 }
 ```
 
-Set `limit.context` to the server's context size so automatic compaction knows when to start.
+Set `limit.context` to the server's `ctx-size` (MoEShift's preset is 65536) so automatic compaction knows when to
+start.
 
 ## What differs from opencode
 
@@ -112,6 +135,37 @@ time-to-live, so it fits this well:
 
 `ttl` is how many idle seconds LM Studio keeps the model loaded. If the title model fails or LM Studio is not
 running, the session is named from your first message.
+
+### Thinking
+
+Generation runs at about 14 tokens per second, so how long the model thinks is most of a task's wall time. Each
+MoEShift model has variants that set it:
+
+| Variant | Thinking | Sent in the request body |
+|---|---|---|
+| (default) | As long as the model wants | nothing |
+| `none` | Off | `"chat_template_kwargs": { "enable_thinking": false }` |
+| `low` | Up to 1,024 tokens, about 75 s | `"thinking_budget_tokens": 1024` |
+| `medium` | Up to 4,096 tokens, about 5 minutes | `"thinking_budget_tokens": 4096` |
+
+ctrl+t cycles through them, `shiftcode run --model moeshift/<model>#none` picks one, and an agent can keep one:
+`{ "agents": { "build": { "model": "moeshift/<model>#none" } } }`. A variant only adds those keys to the request
+body; the system prompt, tools and messages stay the same, so switching doesn't change the prompt MoEShift has
+cached.
+
+A hand-written provider (`"npm": "@ai-sdk/openai-compatible"`) gets the same variants by listing them on the model.
+Keys that are not opencode options go into the request body as they are:
+
+```json
+"models": {
+  "qwen-3.8-flash-next-rco-gsq-iq3-xxs": {
+    "variants": {
+      "none": { "chat_template_kwargs": { "enable_thinking": false } },
+      "low": { "thinking_budget_tokens": 1024 }
+    }
+  }
+}
+```
 
 ### Compaction summaries
 
