@@ -68,6 +68,14 @@ export function make(file = configPath(), interval: Duration.Input = "30 seconds
           })
       })
 
+      // Without a configured default the first available model would be a cloud one, and the first prompt would
+      // send the project there. shiftcode is for MoEShift, so its first configured model is the default instead.
+      // The config provider plugin runs later and sets a configured `model` over this.
+      yield* ctx.model.transform((models) => {
+        const first = loaded.server?.models[0]
+        if (first && models.default.get() === undefined) models.default.set(providerID, first.id)
+      })
+
       // Rereading picks up a model added with `moeshift` setup without restarting shiftcode.
       const refresh = Effect.gen(function* () {
         const text = yield* fs.readFileStringSafe(file).pipe(Effect.orElseSucceed(() => undefined))
