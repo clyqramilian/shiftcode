@@ -257,6 +257,16 @@ export const Info = Schema.Struct({
   }),
   mouse: Schema.optional(Schema.Boolean).annotate({ description: "Enable terminal mouse capture" }),
   cursor: Schema.optional(Cursor),
+  autostart: Schema.optional(
+    Schema.Struct({
+      lmstudio: Schema.optional(Schema.Boolean).annotate({
+        description: "Start the LM Studio server (port 1234) when shiftcode opens, unless it already runs",
+      }),
+      moeshift: Schema.optional(Schema.Boolean).annotate({
+        description: "Start MoEShift (port 8080) when shiftcode opens, unless it already runs",
+      }),
+    }),
+  ).annotate({ description: "shiftcode: local model servers to start with the interface" }),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 

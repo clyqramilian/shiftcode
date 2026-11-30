@@ -90,6 +90,7 @@ import { PromptHistoryProvider } from "./prompt/history"
 import { FrecencyProvider } from "./prompt/frecency"
 import { PromptStashProvider } from "./prompt/stash"
 import { Toast, ToastProvider, useToast } from "./ui/toast"
+import * as Autostart from "./autostart"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
 import * as Model from "./util/model"
 import { ArgsProvider, useArgs, type Args } from "./context/args"
@@ -650,6 +651,20 @@ function App() {
 
   createEffect(() => {
     renderer.useMouse = config.data.mouse
+  })
+
+  // shiftcode: start the local model servers enabled under `autostart` once, when the interface opens.
+  onMount(() => {
+    void Autostart.start(config.data.autostart).then((outcomes) => {
+      for (const outcome of outcomes) {
+        if (outcome.type === "started")
+          toast.show({ variant: "info", message: `Starting ${outcome.server.name} (log: ${outcome.log})` })
+        if (outcome.type === "missing")
+          toast.show({ variant: "warning", message: `${outcome.server.name} is not installed, so it was not started` })
+        if (outcome.type === "failed")
+          toast.show({ variant: "error", message: `Could not start ${outcome.server.name}: ${outcome.message}` })
+      }
+    })
   })
 
   let active: { id: string; title?: string } | undefined
@@ -1316,6 +1331,22 @@ function App() {
           dialog.clear()
         },
       },
+      ...(["lmstudio", "moeshift"] as const).map((key) => ({
+        name: `app.toggle.autostart.${key}`,
+        title: `${config.data.autostart?.[key] ? "Don't start" : "Start"} ${Autostart.servers[key].name} with shiftcode`,
+        category: "System",
+        palette: undefined,
+        run: () => {
+          const enabled = !config.data.autostart?.[key]
+          void config
+            .update((draft) => {
+              draft.autostart = { ...draft.autostart, [key]: enabled }
+            })
+            .then(() => (enabled ? Autostart.start({ [key]: true }) : []))
+            .catch(toast.error)
+          dialog.clear()
+        },
+      })),
       {
         name: "app.toggle.paste_summary",
         title: pasteSummaryEnabled() ? "Disable paste summary" : "Enable paste summary",
