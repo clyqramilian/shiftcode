@@ -3,6 +3,7 @@ export * as AgentPlugin from "./agent.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
+import { App } from "../app.js"
 
 // Tools the built-in agents leave out: the skills list, which lists every discovered skill in the prompt, and
 // image and video generation. Config permissions are evaluated after these, so an `allow` rule for the same
@@ -14,7 +15,14 @@ export const SHIFTCODE_LEAN_DENY = ["skill", "generate_image", "generate_video"]
  * catalog. Tool definitions sit at the start of the prompt, and MoEShift reads the whole conversation again
  * whenever they change, as they would on every switch between Build and Plan if the agents differed.
  */
-export const leanDeny = () => SHIFTCODE_LEAN_DENY.map((action) => ({ action, resource: "*", effect: "deny" as const }))
+export function leanDeny(app: App.Info) {
+  return [
+    ...SHIFTCODE_LEAN_DENY,
+    // Release builds also leave out subagents: on a single-slot server the child takes the slot from the parent,
+    // with a different system prompt and tool list, so it adds no parallelism and its description is the largest.
+    ...(App.shiftcodeDefaults(app) ? ["subagent"] : []),
+  ].map((action) => ({ action, resource: "*", effect: "deny" as const }))
+}
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
@@ -64,7 +72,7 @@ Rules:
 export const Plugin = define({
   id: "opencode.agent",
   effect: Effect.fn(function* (ctx) {
-    const lean = leanDeny()
+    const lean = leanDeny(ctx.app)
     yield* ctx.agent.transform((editor) => {
       editor.update(Agent.defaultID, (item) => {
         item.name = Agent.Name.make("Build")
