@@ -8,7 +8,7 @@ writing compaction summaries, off the local model's single inference slot.
 
 On a local model, prompt processing is the expensive part: Qwen 3.8 Flash Next reads new prompt tokens at
 roughly 30–200 tokens per second. opencode's first request carries about 41,000 characters of system prompt
-and tool definitions; shiftcode's carries about 14,500 with the same tools.
+and tool definitions; shiftcode's carries about 10,600 with the Build agent and about 5,300 with the Core agent.
 
 ## Install
 
@@ -70,24 +70,35 @@ Set `limit.context` to the server's context size so automatic compaction knows w
 
 | | opencode 2.4.3 | shiftcode |
 |---|---|---|
-| System prompt | ~26,800 chars: rules, full Code Mode catalog, every discovered skill, environment | ~4,500 chars: short rules, Code Mode namespaces and pinned tools, environment |
-| Tools | read, edit, write, shell, grep, glob, question, webfetch, websearch, subagent, skill, execute | The same without `skill`, with shorter descriptions |
+| System prompt | ~26,800 chars: rules, full Code Mode catalog, every discovered skill, environment | ~2,100 chars: short rules, Code Mode namespaces with a line each and how to search them, environment |
+| Tools | read, edit, write, shell, grep, glob, question, webfetch, websearch, subagent, skill, execute | The same without `skill` and `subagent`, with shorter descriptions, plus `claude_code`: ~8,600 chars |
+| Agents | Build and Plan, each with its own tool list | Build, Plan and Core. Build and Plan send the same tools, so switching between them re-sends nothing |
+| Subagents | On | Off: on a single-slot server the child takes the slot from the parent, so they add no parallelism |
 | Skills list | Every skill found in `.opencode`, `.claude` and `.agents` folders | Off: it can add over 15,000 characters |
 | Session titles | A request to the session's model before the first answer | A separate title model if one is configured, otherwise the first line of your first message |
 | Compaction summaries | The session's model, also in the background ahead of time | A free OpenCode model whose window holds the session, with the session's model as fallback |
 | Self-update | From opencode.ai | Disabled |
 
-The interface, themes, keybindings, sessions, permissions, agents (Build, Plan), MCP, Code Mode, subagents,
-web search and the rest of opencode work as before.
+Core is the smallest request: only read, edit, write, shell, grep and glob (~3,900 chars), no Code Mode, and
+a ~1,400-character system prompt. Choose it when a session starts (`--agent core`, or shift+tab in the
+interface). Switching agents mid-session when their tool lists differ, as between Core and Build, makes
+MoEShift read the whole conversation again, because tool definitions open the prompt.
+
+The interface, themes, keybindings, sessions, permissions, MCP, Code Mode, web search and the rest of opencode
+work as before.
 
 ### Turning features back on
 
-The skills list and image and video generation are denied by permission rules on the Build agent. An
-`allow` rule in your config comes later and wins:
+The skills list, subagents, and image and video generation are denied by permission rules on every built-in
+agent. An `allow` rule in your config comes later and wins, for all agents alike, so Build and Plan keep the
+same tool list:
 
 ```json
 {
-  "permissions": [{ "action": "skill", "resource": "*", "effect": "allow" }]
+  "permissions": [
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "subagent", "resource": "*", "effect": "allow" }
+  ]
 }
 ```
 
