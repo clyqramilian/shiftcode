@@ -1,0 +1,59 @@
+name: shiftcode-check
+
+# Typechecks and tests the packages shiftcode changes: core, tui and cli. Tests listed in
+# script/shiftcode/test-baseline.json may fail without failing the check; see script/shiftcode/test.ts.
+on:
+  push:
+    branches: [shiftcode]
+  pull_request:
+    branches: [shiftcode]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.package }}
+    # shiftcode ships for macOS on Apple silicon, so it is tested there.
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [core, tui, cli]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      # A rebase onto a newer opencode brings back the workflows it changed or added; they run opencode's releases.
+      - name: Check for opencode workflows
+        if: matrix.package == 'core'
+        run: |
+          extra=$(ls .github/workflows | grep -v '^shiftcode-' || true)
+          if [ -n "$extra" ]; then
+            echo "::error::Delete opencode's workflows: $(echo $extra)"
+            exit 1
+          fi
+
+      - name: Configure git identity
+        run: |
+          git config --global user.email "shiftcode@users.noreply.github.com"
+          git config --global user.name "shiftcode"
+
+      - name: Typecheck
+        working-directory: packages/${{ matrix.package }}
+        run: bun run typecheck
+
+      - name: Test
+        # Bun's test runner changes its output under GITHUB_ACTIONS; opencode's own CI turns it off the same way.
+        env:
+          GITHUB_ACTIONS: "false"
+        run: bun script/shiftcode/test.ts ${{ matrix.package }}

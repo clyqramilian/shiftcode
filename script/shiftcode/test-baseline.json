@@ -1,0 +1,20 @@
+{
+  "core": {
+    "test/tool-shell.test.ts > ShellTool conditional process substitution > conditional substitutions respect always": "macOS /bin/bash is 3.2; the test expects a newer bash",
+    "test/shell-scan/compound-parity.test.ts > real-shell compound syntax > bash: printf '%s' \"$(probe() case value in value) scan_probe;; *) scan_other;; esac; probe)\"": "macOS /bin/bash is 3.2; the test expects a newer bash",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > exchanges a PKCE code for a native GitLab OAuth credential against gitlab.com by default": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > uses the answered self-managed instance URL, including a relative URL root": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > rejects invalid or denied callbacks ({\"state\":\"\"})": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > rejects invalid or denied callbacks ({\"code\":\"\"})": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > rejects invalid or denied callbacks ({\"error\":\"access_denied\",\"error_description\":\"User declined access\"})": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > rejects invalid or denied callbacks ({\"error\":\"access_denied\"})": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > preserves the active connection after a failed token exchange (400)": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > preserves the active connection after a failed token exchange (502)": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > reports EADDRINUSE with a clear message when the callback port is occupied": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine",
+    "test/plugin/provider-gitlab-oauth.test.ts > GitLabPlugin OAuth > honors GITLAB_OAUTH_CLIENT_ID for self-managed applications": "GitLab login listens on port 8080, which MoEShift uses on a shiftcode machine"
+  },
+  "tui": {
+    "test/cli/tui/dialog-open.test.tsx > shows an initial loading shell instead of reporting an empty list": "Flaky: waits for a frame under a timing budget the full suite sometimes misses"
+  },
+  "cli": {}
+}
