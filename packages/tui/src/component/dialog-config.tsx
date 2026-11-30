@@ -142,6 +142,16 @@ export const settings: Setting[] = [
     keywords: ["tokens per second", "throughput"],
   },
   {
+    title: "Prompt progress",
+    category: "Session",
+    path: ["session", "prompt_progress"],
+    description: "Whether a local server's progress reading the prompt is shown before the response",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["prompt processing", "local model", "time left"],
+  },
+  {
     title: "New session location",
     category: "Session",
     path: ["session", "new_location"],

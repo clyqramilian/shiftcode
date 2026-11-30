@@ -71,6 +71,7 @@ import { directoryRecentValue } from "../../prompt/directory-completion"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
+import { usePromptProgress } from "./prompt-progress"
 import { limitLabel, useUsageLimits } from "../usage"
 
 export type PromptProps = {
@@ -212,6 +213,9 @@ export function Prompt(props: PromptProps) {
   const dialog = useDialog()
   const toast = useToast()
   const status = createMemo(() => data.session.status(props.sessionID ?? ""))
+  // shiftcode: tokens read, percent and time left while a local server reads the prompt.
+  const promptProgress = usePromptProgress(() => props.sessionID)
+  const [promptProgressWidth, setPromptProgressWidth] = createSignal(0)
   const stash = usePromptStash()
   const keymap = Keymap.use()
   const renderer = useRenderer()
@@ -1975,11 +1979,29 @@ export function Prompt(props: PromptProps) {
                 <Switch>
                   <Match when={status() === "running"}>
                     <box flexDirection="row" gap={1} flexGrow={1} justifyContent="flex-start">
-                      <box marginLeft={1}>
+                      {/* shiftcode: keeps the spinner whole when prompt progress takes the free space. */}
+                      <box marginLeft={1} flexShrink={0}>
                         <Show when={config.animations ?? true} fallback={<text fg={theme.text.muted}>[⋯]</text>}>
                           <spinner color={spinnerDef().color} frames={spinnerDef().frames} interval={40} />
                         </Show>
                       </box>
+                      <Show when={config.session.prompt_progress && promptProgress.active()}>
+                        {/* shiftcode: takes the free space, so the hint after it holds still as the text changes. */}
+                        <box
+                          flexGrow={1}
+                          flexShrink={1}
+                          flexBasis={0}
+                          minWidth={0}
+                          onSizeChange={function (this: BoxRenderable) {
+                            const width = this.width
+                            queueMicrotask(() => setPromptProgressWidth(width))
+                          }}
+                        >
+                          <text fg={theme.text.muted} wrapMode="none">
+                            {promptProgress.text(promptProgressWidth()) ?? ""}
+                          </text>
+                        </box>
+                      </Show>
                       <PromptInterruptStatus
                         armed={store.interrupt > 0}
                         animations={animationsEnabled()}

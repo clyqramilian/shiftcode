@@ -175,6 +175,10 @@ export const Info = Schema.Struct({
       tps: Schema.optional(Schema.Boolean).annotate({
         description: "Show output tokens per second while the model streams",
       }),
+      // shiftcode: a local server can read a long prompt for minutes before the first token.
+      prompt_progress: Schema.optional(Schema.Boolean).annotate({
+        description: "Show how far a local model server has read the prompt before the response starts",
+      }),
       markdown: Schema.optional(Schema.Literals(["source", "rendered"])).annotate({
         description: "Show Markdown syntax markers or conceal them in rendered transcript content",
       }),
@@ -285,10 +289,11 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps" | "prompt_progress"> & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
+    prompt_progress: boolean
   }
   tabs: {
     mode: "auto" | "on" | "off"
@@ -339,6 +344,7 @@ export function resolve(
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,
+      prompt_progress: input.session?.prompt_progress ?? true,
     },
     tabs: {
       ...input.tabs,
