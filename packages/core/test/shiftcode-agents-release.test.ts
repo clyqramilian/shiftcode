@@ -74,12 +74,25 @@ describe("shiftcode release agents", () => {
           }),
         }),
       ])
-      for (const id of ["build", "plan"]) {
+      for (const id of ["build", "plan", "core"]) {
         const agent = yield* agents.get(Agent.ID.make(id))
         expect(denied(agent, "subagent")).toBe(false)
         expect(denied(agent, "skill")).toBe(false)
         expect(denied(agent, "generate_image")).toBe(true)
       }
+    }),
+  )
+
+  it.effect("add a Core agent with only the file and shell tools and no Code Mode", () =>
+    Effect.gen(function* () {
+      const agents = yield* load("shiftcode")
+      const core = yield* agents.get(Agent.ID.make("core"))
+      expect(core?.mode).toBe("primary")
+      for (const action of ["read", "edit", "write", "shell", "grep", "glob"]) expect(denied(core, action)).toBe(false)
+      for (const action of [...actions, "webfetch", "websearch", "todo", "opencode_session_move"])
+        expect(denied(core, action)).toBe(true)
+      expect(Permission.evaluate("read", ".env", core?.permissions ?? []).effect).toBe("ask")
+      expect(Permission.evaluate("external_directory", "/outside/*", core?.permissions ?? []).effect).toBe("allow")
     }),
   )
 
@@ -89,6 +102,7 @@ describe("shiftcode release agents", () => {
       expect(denied(yield* agents.get(Agent.defaultID), "subagent")).toBe(false)
       expect(denied(yield* agents.get(Agent.ID.make("plan")), "subagent")).toBe(false)
       expect(denied(yield* agents.get(Agent.ID.make("plan")), "skill")).toBe(true)
+      expect(yield* agents.get(Agent.ID.make("core"))).toBeUndefined()
     }),
   )
 })

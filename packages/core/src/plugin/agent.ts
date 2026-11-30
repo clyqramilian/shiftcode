@@ -24,6 +24,10 @@ export function leanDeny(app: App.Info) {
   ].map((action) => ({ action, resource: "*", effect: "deny" as const }))
 }
 
+// shiftcode: the Core agent's tools. `patch` replaces edit and write for the models that edit with it (GPT-5 and
+// later), so for every other model the request carries exactly the six file and shell tools.
+export const SHIFTCODE_CORE_TOOLS = ["read", "edit", "write", "patch", "shell", "grep", "glob"] as const
+
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
 Guidelines:
@@ -136,9 +140,28 @@ export const Plugin = define({
         item.permissions.push({ action: "*", resource: "*", effect: "deny" })
       })
 
+      // shiftcode: the smallest request, for release builds. Everything else is denied, Code Mode (`execute`)
+      // included, so the request carries no catalog either.
+      if (App.shiftcodeDefaults(ctx.app))
+        editor.update(Agent.ID.make("core"), (item) => {
+          item.name = Agent.Name.make("Core")
+          item.description =
+            "Only the file and shell tools, for the smallest request. Choose it when the session starts."
+          item.mode = "primary"
+          item.permissions.push(
+            { action: "*", resource: "*", effect: "deny" },
+            ...SHIFTCODE_CORE_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+            { action: "read", resource: "*.env", effect: "ask" },
+            { action: "read", resource: "*.env.*", effect: "ask" },
+            { action: "read", resource: "*.env.example", effect: "allow" },
+            // Build reaches outside the project the same way, through its default allow.
+            { action: "external_directory", resource: "*", effect: "allow" },
+          )
+        })
+
       // shiftcode: last, so no built-in rule above re-allows them. Config rules come later still and win.
-      for (const id of ["build", "general", "explore", "compaction"])
-        editor.update(Agent.ID.make(id), (item) => item.permissions.push(...lean))
+      for (const id of ["build", "general", "explore", "compaction", "core"].map((id) => Agent.ID.make(id)))
+        if (editor.get(id)) editor.update(id, (item) => item.permissions.push(...lean))
     })
   }),
 })
