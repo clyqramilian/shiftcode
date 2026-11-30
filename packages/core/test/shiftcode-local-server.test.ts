@@ -82,8 +82,12 @@ const resolve = (selected: Info, app?: App.Info) => {
   return Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service
     const resolved = yield* resolver.resolveModel(selected)
+    // The body overlay the transport merges into every request body.
     const timeout = resolved.model.options?.timeout
-    return { timeout: typeof timeout === "object" ? timeout : undefined }
+    return {
+      timeout: typeof timeout === "object" ? timeout : undefined,
+      body: { ...resolved.model.options?.http?.body },
+    }
   }).pipe(Effect.provide(layer))
 }
 
@@ -91,10 +95,11 @@ const release = App.make({ channel: "shiftcode" })
 const loopback = { baseURL: "http://127.0.0.1:8080/v1" }
 
 describe("shiftcode local servers", () => {
-  it.effect("release builds wait for a loopback server's headers", () =>
+  it.effect("release builds wait for a loopback server's headers and ask it for prompt progress", () =>
     Effect.gen(function* () {
       const result = yield* resolve(model({ settings: loopback }), release)
       expect(result.timeout?.headers).toBe(false)
+      expect(result.body.return_progress).toBe(true)
     }),
   )
 
@@ -102,29 +107,39 @@ describe("shiftcode local servers", () => {
     Effect.gen(function* () {
       const dev = yield* resolve(model({ settings: loopback }), App.make({ channel: "dev" }))
       expect(dev.timeout?.headers).toBe(Provider.DEFAULT_TIMEOUT_MS)
+      expect(dev.body.return_progress).toBeUndefined()
 
       const remote = yield* resolve(model({ settings: { baseURL: "http://192.168.1.20:8080/v1" } }), release)
       expect(remote.timeout?.headers).toBe(Provider.DEFAULT_TIMEOUT_MS)
+      expect(remote.body.return_progress).toBeUndefined()
 
       const alone = yield* resolve(model({ settings: loopback }))
       expect(alone.timeout?.headers).toBe(Provider.DEFAULT_TIMEOUT_MS)
+      expect(alone.body.return_progress).toBeUndefined()
     }),
   )
 
-  it.effect("an explicit headerTimeout wins", () =>
+  it.effect("an explicit headerTimeout or return_progress wins", () =>
     Effect.gen(function* () {
       const timed = yield* resolve(model({ settings: { ...loopback, headerTimeout: 60_000 } }), release)
       expect(timed.timeout?.headers).toBe(60_000)
+
+      const modelOff = yield* resolve(model({ settings: loopback, body: { return_progress: false } }), release)
+      expect(modelOff.body.return_progress).toBe(false)
+
+      const providerOff = yield* resolve(model({ settings: { ...loopback, return_progress: false } }), release)
+      expect(providerOff.body.return_progress).toBe(false)
     }),
   )
 
-  it.effect("every loopback provider loses the header limit", () =>
+  it.effect("only OpenAI-compatible chat gets return_progress; every loopback provider loses the header limit", () =>
     Effect.gen(function* () {
       const anthropic = yield* resolve(
         model({ npm: "@ai-sdk/anthropic", settings: { baseURL: "http://localhost:8080/v1" } }),
         release,
       )
       expect(anthropic.timeout?.headers).toBe(false)
+      expect(anthropic.body.return_progress).toBeUndefined()
     }),
   )
 

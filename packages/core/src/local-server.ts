@@ -1,6 +1,7 @@
 export * as LocalServer from "./local-server.js"
 
 import type { RuntimeInfo } from "./model.js"
+import { Provider } from "./provider.js"
 
 /**
  * shiftcode: release defaults for model servers on this machine, applied by the model resolver.
@@ -19,4 +20,17 @@ export function isLoopback(baseURL: unknown) {
 export function timeouts(model: RuntimeInfo): RuntimeInfo {
   if (!isLoopback(model.settings?.baseURL) || model.settings?.headerTimeout !== undefined) return model
   return { ...model, settings: { ...model.settings, headerTimeout: false } }
+}
+
+const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@ai-sdk/openai-compatible"])
+
+/**
+ * Asks a loopback OpenAI-compatible server to stream `prompt_progress` chunks while it reads the prompt, which also
+ * makes it send headers at once. `return_progress` in the model or provider options (model first) wins; servers
+ * that don't know the field ignore it.
+ */
+export function progress(model: RuntimeInfo): RuntimeInfo {
+  if (!isLoopback(model.settings?.baseURL) || !COMPATIBLE.has(Provider.packageName(model.package) ?? "")) return model
+  const configured = model.body?.return_progress ?? model.settings?.return_progress
+  return { ...model, body: { ...model.body, return_progress: typeof configured === "boolean" ? configured : true } }
 }
