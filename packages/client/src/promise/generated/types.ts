@@ -154,6 +154,8 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionWarmupResponse = { data: { started: boolean } }
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -4098,6 +4100,14 @@ export type ExperimentalSessionStatsInput = {
 }
 
 export type ExperimentalSessionStatsOutput = { data: SessionStatsInfo }["data"]
+
+export type ExperimentalSessionWarmupInput = {
+  readonly location?: { readonly directory: string } | null | undefined
+  readonly agent?: string | null | undefined
+  readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+}
+
+export type ExperimentalSessionWarmupOutput = SessionWarmupResponse["data"]
 
 export type ExperimentalSessionImportInput = {
   readonly info: {

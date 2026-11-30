@@ -93,6 +93,8 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
+  ExperimentalSessionWarmupInput,
+  ExperimentalSessionWarmupOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -848,6 +850,17 @@ const EndpointExperimentalSessionStats =
       ),
     )
 
+const EndpointExperimentalSessionWarmup =
+  (raw: RawClient["server.session"]) => (input?: ExperimentalSessionWarmupInput) =>
+    preserveEffect<ExperimentalSessionWarmupOutput>()(
+      raw["session.warmup"]({
+        payload: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionImport =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionImportInput) =>
     preserveEffect<ExperimentalSessionImportOutput>()(
@@ -922,6 +935,7 @@ const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (in
 
 const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
+  warmup: EndpointExperimentalSessionWarmup(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),

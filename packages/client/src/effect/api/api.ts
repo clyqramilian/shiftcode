@@ -553,6 +553,16 @@ export type ExperimentalSessionStatsOperation<E = never> = (
   input?: ExperimentalSessionStatsInput,
 ) => Effect.Effect<ExperimentalSessionStatsOutput, E>
 
+export type ExperimentalSessionWarmupInput = {
+  readonly location?: Location.PublicRef | undefined
+  readonly agent?: Agent.ID | undefined
+  readonly model?: Model.Ref | undefined
+}
+export type ExperimentalSessionWarmupOutput = { readonly started: boolean }
+export type ExperimentalSessionWarmupOperation<E = never> = (
+  input?: ExperimentalSessionWarmupInput,
+) => Effect.Effect<ExperimentalSessionWarmupOutput, E>
+
 export type ExperimentalSessionImportInput = {
   readonly info: Session.Info
   readonly messages: ReadonlyArray<SessionMessage.Info>
@@ -1443,6 +1453,7 @@ export type ExperimentalSessionLogOperation<E = never> = (
 
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
+  readonly warmup: ExperimentalSessionWarmupOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
