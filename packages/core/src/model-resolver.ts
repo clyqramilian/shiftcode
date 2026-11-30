@@ -517,7 +517,7 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
-    // shiftcode: release builds wait for servers on this machine (see LocalServer). Without an App, as in
+    // shiftcode: release builds wait for and watch servers on this machine (see LocalServer). Without an App, as in
     // tests that build this layer alone, models resolve as in opencode.
     const app = Option.getOrUndefined(yield* Effect.serviceOption(App.Service))
     const shiftcode = app !== undefined && App.shiftcodeDefaults(app)
@@ -541,7 +541,11 @@ export const layer = Layer.effect(
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, runtimeInfo } = yield* prepare(selected, variant)
-      const model = yield* fromCatalogModel(runtimeInfo, credential, dependencies)
+      const model = yield* fromCatalogModel(
+        shiftcode ? LocalServer.progress(runtimeInfo) : runtimeInfo,
+        credential,
+        dependencies,
+      )
       const runtime =
         provider?.activation === "enabled" &&
         credential === undefined &&
