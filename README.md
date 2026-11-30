@@ -12,6 +12,17 @@ and tool definitions; shiftcode's carries about 14,500 with the same tools.
 
 ## Install
 
+On an Apple Silicon Mac, with [Homebrew](https://brew.sh):
+
+```sh
+brew install clyqramilian/tap/shiftcode
+```
+
+`brew upgrade shiftcode` updates it. Each version is also a
+[GitHub release](https://github.com/clyqramilian/shiftcode/releases) with a `darwin-arm64` binary.
+
+### From source
+
 Needs [Bun](https://bun.sh) 1.4.4 or newer.
 
 ```sh
@@ -21,6 +32,11 @@ script/shiftcode/install.sh
 This builds `packages/cli/dist/cli-darwin-arm64/bin/shiftcode` with the `shiftcode` release channel and
 links it as `~/.local/bin/shiftcode`. Run it again after pulling changes. `shiftcode upgrade` does nothing:
 opencode's updater would install opencode over it.
+
+### Versions
+
+shiftcode has its own version numbers, tagged `shiftcode-v<version>`. 0.1.0 is based on opencode 2.4.3. A
+build from source between releases reports a version like `0.1.0-3-gabc1234`.
 
 ## Configure
 

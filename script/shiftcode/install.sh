@@ -8,7 +8,11 @@ set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bin_dir=${SHIFTCODE_BIN_DIR:-$HOME/.local/bin}
-version=$(git -C "$root" describe --tags --always 2>/dev/null | sed "s/^v//" || echo dev)
+# shiftcode has its own versions, tagged shiftcode-v<version>; opencode's v* tags in the same history are
+# ignored. A build after a release reads like 0.1.0-3-gabc1234. SHIFTCODE_VERSION overrides it.
+tag=$(git -C "$root" describe --tags --match 'shiftcode-v*' 2>/dev/null || true)
+version=${SHIFTCODE_VERSION:-${tag#shiftcode-v}}
+version=${version:-0.0.0-dev}
 
 cd "$root"
 bun install --frozen-lockfile
