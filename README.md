@@ -12,15 +12,47 @@ and tool definitions; shiftcode's carries about 14,500 with the same tools.
 
 ## Install
 
+Releases are built for macOS on Apple silicon. With [Homebrew](https://brew.sh):
+
+```sh
+brew install clyqramilian/tap/shiftcode
+```
+
+Update with `brew upgrade shiftcode`. `shiftcode upgrade` does nothing: opencode's updater would install
+opencode over it.
+
+Without Homebrew, download `shiftcode-<version>-darwin-arm64.tar.gz` from the
+[releases](https://github.com/clyqramilian/shiftcode/releases) and put the `shiftcode` binary on your PATH:
+
+```sh
+curl -fsSL https://github.com/clyqramilian/shiftcode/releases/download/shiftcode-v<version>/shiftcode-<version>-darwin-arm64.tar.gz | tar -xz -C ~/.local/bin
+```
+
+The binary is not notarized. A copy downloaded with a browser is quarantined and macOS refuses to start it;
+`xattr -d com.apple.quarantine ~/.local/bin/shiftcode` clears that. curl and Homebrew do not quarantine it.
+
+### From source
+
 Needs [Bun](https://bun.sh) 1.4.4 or newer.
 
 ```sh
 script/shiftcode/install.sh
 ```
 
-This builds `packages/cli/dist/cli-darwin-arm64/bin/shiftcode` with the `shiftcode` release channel and
-links it as `~/.local/bin/shiftcode`. Run it again after pulling changes. `shiftcode upgrade` does nothing:
-opencode's updater would install opencode over it.
+This builds `packages/cli/dist/cli-<os>-<arch>/bin/shiftcode` with the `shiftcode` release channel and links
+it as `~/.local/bin/shiftcode`. Run it again after pulling changes.
+
+### Releases
+
+Pushing a tag `shiftcode-v<version>` (or running the `shiftcode-release` workflow with a version) builds the
+binary the same way on a macOS runner, attaches it to a GitHub release, and updates the Homebrew formula in
+[clyqramilian/homebrew-tap](https://github.com/clyqramilian/homebrew-tap) when the repository has a
+`HOMEBREW_TAP_TOKEN` secret. `script/shiftcode/formula.sh` prints the formula for a version and checksum.
+
+The `shiftcode-check` workflow typechecks and tests `packages/core`, `packages/tui` and `packages/cli` on
+macOS. Tests that fail for reasons outside shiftcode (macOS's bash 3.2, a port in use, timing) are listed in
+`script/shiftcode/test-baseline.json` and may fail; any other failure fails the check. Run the same locally
+with `bun script/shiftcode/test.ts core`.
 
 ## Configure
 
@@ -186,6 +218,10 @@ both runs. Two runs per tool on one small task are indicative, not exact.
 The changes are small and marked with `shiftcode:` comments. Release-only behavior checks the build channel
 (`App.shiftcodeDefaults`, `Updater.SHIFTCODE`), so tests and dev runs keep opencode's behavior. To move to a
 newer opencode release, rebase the `shiftcode` branch onto its tag and rebuild.
+
+shiftcode removes opencode's GitHub workflows, which run opencode's own releases. A rebase brings back the ones
+opencode changed or added: delete everything in `.github/workflows` except `shiftcode-*.yml`. The
+`shiftcode-check` workflow fails while any are left.
 
 ## License
 
