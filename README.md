@@ -1,114 +1,172 @@
-<p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
-</p>
-<p align="center">The open source AI coding agent.</p>
-<p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/release.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/release.yml?style=flat-square&branch=dev" /></a>
-</p>
+# shiftcode
 
-<p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a> |
-  <a href="README.ko.md">한국어</a> |
-  <a href="README.de.md">Deutsch</a> |
-  <a href="README.es.md">Español</a> |
-  <a href="README.fr.md">Français</a> |
-  <a href="README.it.md">Italiano</a> |
-  <a href="README.da.md">Dansk</a> |
-  <a href="README.ja.md">日本語</a> |
-  <a href="README.pl.md">Polski</a> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.bs.md">Bosanski</a> |
-  <a href="README.ar.md">العربية</a> |
-  <a href="README.no.md">Norsk</a> |
-  <a href="README.br.md">Português (Brasil)</a> |
-  <a href="README.th.md">ไทย</a> |
-  <a href="README.tr.md">Türkçe</a> |
-  <a href="README.uk.md">Українська</a> |
-  <a href="README.bn.md">বাংলা</a> |
-  <a href="README.gr.md">Ελληνικά</a> |
-  <a href="README.vi.md">Tiếng Việt</a>
-</p>
+shiftcode is a fork of [opencode](https://github.com/anomalyco/opencode) v2.4.3 for local models served
+by [MoEShift](https://github.com/davide-troiani/moeshift). It keeps opencode's terminal interface, tools,
+sessions and configuration format, and sends the model a much smaller request, the way
+[pi](https://github.com/earendil-works/pi) does. It also keeps side jobs, such as naming sessions and
+writing compaction summaries, off the local model's single inference slot.
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+On a local model, prompt processing is the expensive part: Qwen 3.8 Flash Next reads new prompt tokens at
+roughly 30–200 tokens per second. opencode's first request carries about 41,000 characters of system prompt
+and tool definitions; shiftcode's carries about 14,500 with the same tools.
 
----
+## Install
 
-### Installation
+Needs [Bun](https://bun.sh) 1.4.4 or newer.
 
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/v2/install | bash
-
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run github:anomalyco/opencode  # Nix
+```sh
+script/shiftcode/install.sh
 ```
 
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
+This builds `packages/cli/dist/cli-darwin-arm64/bin/shiftcode` with the `shiftcode` release channel and
+links it as `~/.local/bin/shiftcode`. Run it again after pulling changes. `shiftcode upgrade` does nothing:
+opencode's updater would install opencode over it.
 
-### Desktop App (BETA)
+## Configure
 
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
+shiftcode reads `~/.config/shiftcode/shiftcode.json` (or `.jsonc`), and per project `shiftcode.json` and
+`.shiftcode/`. The format is opencode's. Its data lives under `~/.local/share/shiftcode`, so it never shares
+sessions, a database or a background service with an installed opencode.
 
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
-
-```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "moeshift/qwen-3.8-flash-next-rco-gsq-iq3-xxs",
+  "provider": {
+    "moeshift": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "MoEShift (local)",
+      "options": { "baseURL": "http://127.0.0.1:8080/v1" },
+      "models": {
+        "qwen-3.8-flash-next-rco-gsq-iq3-xxs": {
+          "name": "Qwen 3.8 Flash Next (125B)",
+          "limit": { "context": 262144, "output": 32768 }
+        }
+      }
+    }
+  }
+}
 ```
 
-#### Installation Directory
+Set `limit.context` to the server's context size so automatic compaction knows when to start.
 
-The install script installs OpenCode to `$HOME/.opencode/bin`.
+## What differs from opencode
 
-### Agents
+| | opencode 2.4.3 | shiftcode |
+|---|---|---|
+| System prompt | ~26,800 chars: rules, full Code Mode catalog, every discovered skill, environment | ~4,500 chars: short rules, Code Mode namespaces and pinned tools, environment |
+| Tools | read, edit, write, shell, grep, glob, question, webfetch, websearch, subagent, skill, execute | The same without `skill`, with shorter descriptions |
+| Skills list | Every skill found in `.opencode`, `.claude` and `.agents` folders | Off: it can add over 15,000 characters |
+| Session titles | A request to the session's model before the first answer | A separate title model if one is configured, otherwise the first line of your first message |
+| Compaction summaries | The session's model, also in the background ahead of time | A free OpenCode model whose window holds the session, with the session's model as fallback |
+| Self-update | From opencode.ai | Disabled |
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
+The interface, themes, keybindings, sessions, permissions, agents (Build, Plan), MCP, Code Mode, subagents,
+web search and the rest of opencode work as before.
 
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
+### Turning features back on
 
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
+The skills list and image and video generation are denied by permission rules on the Build agent. An
+`allow` rule in your config comes later and wins:
 
-Learn more about [agents](https://opencode.ai/docs/agents).
+```json
+{
+  "permissions": [{ "action": "skill", "resource": "*", "effect": "allow" }]
+}
+```
 
-### Documentation
+### Session titles with a small local model
 
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
+A title needs only a small model. LM Studio loads a model on the first request and unloads it after an idle
+time-to-live, so it fits this well:
 
-### Contributing
+```json
+{
+  "small_model": "lmstudio/qwen/qwen3.5-0.8b",
+  "provider": {
+    "lmstudio": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LM Studio",
+      "options": { "baseURL": "http://127.0.0.1:1234/v1" },
+      "models": { "qwen/qwen3.5-0.8b": { "name": "Qwen3.5 0.8B", "options": { "ttl": 300 } } }
+    }
+  }
+}
+```
 
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
+`ttl` is how many idle seconds LM Studio keeps the model loaded. If the title model fails or LM Studio is not
+running, the session is named from your first message.
 
-### Building on OpenCode
+### Compaction summaries
 
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
+Release builds summarize with the first preferred free OpenCode model that is available and whose context
+window is at least the session model's. **The summary request contains the whole conversation, including
+file contents and command output, and goes to OpenCode's free tier.** To keep it on your machine, name the
+compaction model:
 
----
+```json
+{ "agents": { "compaction": { "model": "moeshift/qwen-3.8-flash-next-rco-gsq-iq3-xxs" } } }
+```
 
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+Background summaries (written ahead of time, before compaction is due) run only when a separate model writes
+them, so they never compete with the session for a local server. `"compaction": { "background": false }`
+turns them off.
+
+### Starting LM Studio and MoEShift with shiftcode
+
+shiftcode can start the local servers it depends on when the interface opens. Turn them on from the command
+palette (ctrl+p: "Start LM Studio with shiftcode", "Start MoEShift with shiftcode"), or in
+`~/.config/shiftcode/cli.json`:
+
+```json
+{ "autostart": { "lmstudio": true, "moeshift": true } }
+```
+
+A server is started only when it does not already answer (LM Studio on port 1234, MoEShift on port 8080). It
+runs detached and keeps serving after shiftcode exits; its output goes to `~/.local/state/shiftcode/<name>.log`.
+MoEShift needs an existing configuration, since its setup wizard cannot run in the background.
+
+## Measuring
+
+`script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each
+chat request's size, tools and the server's own prompt and generation timings:
+
+```sh
+node script/shiftcode/trace-proxy.mjs 8090 http://127.0.0.1:8080 trace.jsonl
+```
+
+Point the harness at `http://127.0.0.1:8090/v1` and read `trace.jsonl`.
+
+## Benchmark
+
+Measured 2026-11-30 on the M6 MacBook with Qwen 3.8 Flash Next on MoEShift, with one warmed server and
+the same coding task for each tool: fix a failing test, add a `most_valuable(lines, n)` function with
+tests, and run the tests until they pass. Each tool ran twice. Every run passed its own tests and
+hidden tests (tab-indented comments, ranking, ties, `n` larger than the item count).
+
+"shiftcode" is the current default (11 tools including Code Mode, subagents and web search; titles from
+Qwen3.5 0.8B in LM Studio, so no title request reaches MoEShift). "shiftcode lean" is an earlier default with
+8 tools.
+
+| | shiftcode | shiftcode lean | opencode 2.4.3 | pi 1.7.0 |
+|---|---:|---:|---:|---:|
+| Wall time, run 1 / run 2 | 254 / 631 s | 212 / 229 s | 307 / 396 s | 289 / 184 s |
+| Requests to MoEShift | 10 / 12 | 8 / 8 | 8 / 10 | 8 / 6 |
+| Prompt tokens processed | 7,278 / 12,575 | 5,548 / 5,510 | 14,603 / 14,892 | 5,459 / 4,117 |
+| Time processing prompts | 92 / 137 s | 68 / 69 s | 119 / 131 s | 70 / 55 s |
+| First request | 3,888 tokens, 28 s | 2,273 tokens | 10,372 tokens, 81 s | 1,685 tokens |
+| Tokens generated | 1,746 / 5,776 | 1,725 / 1,843 | 2,043 / 2,881 | 2,004 / 1,550 |
+
+The 631-second run generated 5,776 tokens, including a single 1,895-token step: the time went to what the model
+chose to write, not to the harness. Prompt processing, which the harness controls, stayed below opencode's in
+both runs. Two runs per tool on one small task are indicative, not exact.
+
+## Keeping up with opencode
+
+The changes are small and marked with `shiftcode:` comments. Release-only behavior checks the build channel
+(`App.shiftcodeDefaults`, `Updater.SHIFTCODE`), so tests and dev runs keep opencode's behavior. To move to a
+newer opencode release, rebase the `shiftcode` branch onto its tag and rebuild.
+
+## License
+
+MIT, like opencode. See [LICENSE](LICENSE).
