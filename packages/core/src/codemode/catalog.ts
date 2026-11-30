@@ -49,7 +49,10 @@ export type Options = {
 
 const DESCRIPTION_LIMIT = 2_000
 const CHARACTERS_PER_TOKEN = 4
-const INLINE_BUDGET = 2_000
+declare const OPENCODE_CHANNEL: string | undefined
+// shiftcode release builds list namespaces and pinned tools only: on a local model every catalog token is
+// processed again for each new session, and the model finds other signatures with `search()`.
+const INLINE_BUDGET = typeof OPENCODE_CHANNEL === "string" && OPENCODE_CHANNEL === "shiftcode" ? 0 : 2_000
 
 // Keep every namespace visible, then select full listings one per namespace per round, in path order, until the
 // inline budget is exhausted. The selection depends only on the tools, and only selected signatures are rendered.

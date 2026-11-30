@@ -16,15 +16,15 @@ import { Permission } from "../../permission.js"
 export const name = "glob"
 
 export const Input = Schema.Struct({
-  pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern to match files against" }),
+  pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern" }),
   path: Schema.optionalKey(RelativePath).annotate({
-    description: "Directory to search. Defaults to the current working directory.",
+    description: "Directory (default: current)",
   }),
   hidden: FileSystem.GlobInput.fields.hidden.annotate({
-    description: "Include hidden files and directories (default: false).",
+    description: "Include hidden files",
   }),
   limit: FileSystem.GlobInput.fields.limit.annotate({
-    description: `Maximum number of matching files to return (default: ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
+    description: `Max results (default ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
   }),
 })
 

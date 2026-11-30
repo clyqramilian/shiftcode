@@ -202,7 +202,7 @@ describe("ReadTool", () => {
 
       const direct = yield* toolDefinitions(registry)
       expect(direct.map((tool) => tool.name)).toEqual(["read", "execute"])
-      expect(direct[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
+      expect(direct[0]?.description).toContain("Text lines are prefixed with")
       expect(
         (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }])).map(
           (tool) => tool.name,
@@ -240,7 +240,7 @@ describe("ReadTool", () => {
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
-      expect(demoted.definitions[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
+      expect(demoted.definitions[0]?.description).toContain("Text lines are prefixed with")
     }),
   )
 

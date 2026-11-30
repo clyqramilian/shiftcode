@@ -4,7 +4,12 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 
-const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
+// Tools the default agent leaves out: the skills list, which lists every discovered skill in the prompt, and
+// image and video generation. Config permissions are evaluated after these, so an `allow` rule for the same
+// action brings a tool back.
+export const SHIFTCODE_LEAN_DENY = ["skill", "generate_image", "generate_video"] as const
+
+const PROMPT_EXPLORE =`You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
 Guidelines:
 - Your role is EXCLUSIVELY to search and analyze
@@ -57,7 +62,12 @@ export const Plugin = define({
         item.name = Agent.Name.make("Build")
         item.description = "The default agent. Executes tools based on configured permissions."
         item.mode = "primary"
-        item.permissions.push({ action: "question", resource: "*", effect: "allow" })
+        item.permissions.push(
+          { action: "question", resource: "*", effect: "allow" },
+          // shiftcode: keep the request lean for local models. Each of these adds hundreds to
+          // thousands of prompt tokens per request; re-allow any of them in the config.
+          ...SHIFTCODE_LEAN_DENY.map((action) => ({ action, resource: "*", effect: "deny" as const })),
+        )
       })
 
       editor.update(Agent.ID.make("general"), (item) => {
@@ -74,7 +84,7 @@ export const Plugin = define({
       editor.update(Agent.ID.make("explore"), (item) => {
         item.name = Agent.Name.make("Explore")
         item.description =
-          'Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.'
+          'Read-only agent for exploring a codebase: finding files, searching code and explaining how something works. Say how thorough to be: "quick", "medium" or "very thorough".'
         item.system = PROMPT_EXPLORE
         item.mode = "subagent"
         item.permissions.push(

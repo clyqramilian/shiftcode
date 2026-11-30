@@ -968,7 +968,7 @@ describe("ShellTool", () => {
           )
           expect(pinned.map((entry) => entry.path)).toEqual(["shell"])
           expect(pinned[0]!.line).toContain("600000")
-          expect(pinned[0]!.line).toContain("Execute a shell command and return its output.")
+          expect(pinned[0]!.line).toContain("Run a shell command and return its output.")
           // No background parameter in Code Mode.
           expect(pinned[0]!.line).not.toContain("background?: boolean")
           expect(pinned[0]!.line).not.toContain("Background commands return immediately")
@@ -1037,7 +1037,7 @@ describe("ShellTool", () => {
           Effect.gen(function* () {
             const definitions = yield* toolDefinitions(registry)
             const definition = definitions.find((tool) => tool.name === "shell")
-            expect(definition?.description).toStartWith("Execute a shell command and return its output.")
+            expect(definition?.description).toStartWith("Run a shell command and return its output.")
             expect(definition?.inputSchema).not.toHaveProperty("properties.timeout.maximum")
             // Code Mode receives the declared output schema, including the command output text.
             expect(definition?.outputSchema).toHaveProperty("properties.output")
@@ -1724,7 +1724,7 @@ describe("ShellTool", () => {
       return Effect.gen(function* () {
         yield* Effect.promise(() =>
           Bun.write(
-            path.join(tmp.path, "opencode.json"),
+            path.join(tmp.path, "shiftcode.json"),
             JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
           ),
         )

@@ -49,11 +49,8 @@ export const Output = Schema.Struct({
   output: Schema.String,
 })
 export const description = [
-  "Spawns an agent in a child session to work on the specified task.",
-  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
-  "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
-  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+  "Start an agent in a child session on a task. It runs in the background: the call returns a sessionID at once, and a `<background-result kind=\"subagent\">` message arrives whenever the child goes idle. Don't poll; keep working or end your turn.",
+  "A new child starts with no context, so include everything it needs. Pass a sessionID to continue that child.",
 ].join("\n")
 
 export const Plugin = {

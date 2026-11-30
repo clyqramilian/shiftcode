@@ -42,33 +42,27 @@ const OS =
         : process.platform
 const description = (shell?: string, codeMode = false) =>
   [
-    "Execute a shell command and return its output.",
-    ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
-    "Quote file paths containing spaces or special characters.",
-    "Prefer dedicated tools over shell commands when possible.",
-    "When output is large, the full result is saved to a file and a truncated preview is returned.",
-    "Rely on automatic truncation unless filtering the output is more useful.",
-    "Commands still running after their timeout move to the background.",
+    "Run a shell command and return its output.",
+    ...(shell ? [`Runs on ${OS} using ${shell}.`] : []),
+    "Large output is truncated, with the full text saved to a file.",
+    "Commands still running at their timeout move to the background.",
     // Code Mode has no background parameter.
-    ...(codeMode ? [] : ["Background commands return immediately, and you will be notified when they complete."]),
-    "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+    ...(codeMode ? [] : ["You are notified when a background command ends."]),
   ].join(" ")
 
 const timeoutInput = (foreground: number) =>
   Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
+    description: `Timeout in ms (default ${foreground})`,
   })
 
 export const Input = Schema.Struct({
   command: Schema.String.annotate({ description: "Shell command string to execute" }),
   workdir: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
+    description: "Working directory (default: current); use instead of cd",
   }),
   timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
   background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
+    description: "Return immediately and notify on completion, for servers and long builds. Do not poll.",
   }),
 })
 

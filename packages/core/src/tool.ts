@@ -359,6 +359,9 @@ const layer = Layer.effect(
           for (const [name, tool] of data.tools) {
             if (hidden?.has(name)) continue
             if (PermissionPolicy.isActionDenied(policy, tool.options?.permission ?? name)) continue
+            // shiftcode: a tool whose approval uses another action (worktree_remove asks for `edit`) is
+            // also hidden when it is denied by its own name.
+            if (tool.options?.permission !== undefined && PermissionPolicy.isActionDenied(policy, name)) continue
             if (codeModeEnabled && defaultCodeMode(tool) && !keepDirect?.has(name)) {
               codemodeEntries.push([name, tool])
               continue

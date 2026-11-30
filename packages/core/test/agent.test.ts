@@ -177,7 +177,13 @@ describe("Agent", () => {
       expect(compaction?.system).toBeUndefined()
       expect(compaction?.model).toBeUndefined()
       expect(compaction?.request).toEqual(Agent.Info.default(Agent.ID.make("compaction")).request)
-      expect(compaction?.permissions).toEqual(permissions.filter((rule) => rule.action !== "question"))
+      // The build agent adds the question allow and shiftcode's lean denies on top of the shared defaults.
+      const lean = new Set<string>(AgentPlugin.SHIFTCODE_LEAN_DENY)
+      expect(compaction?.permissions).toEqual(
+        permissions.filter((rule) => rule.action !== "question" && !(lean.has(rule.action) && rule.effect === "deny")),
+      )
+      for (const action of AgentPlugin.SHIFTCODE_LEAN_DENY)
+        expect(Permission.evaluate(action, "*", permissions).effect).toBe("deny")
       expect(
         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), permissions).effect,
       ).toBe("allow")

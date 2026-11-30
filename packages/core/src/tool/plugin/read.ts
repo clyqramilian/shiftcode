@@ -19,10 +19,10 @@ export const name = "read"
 const LocationInput = Schema.Struct({
   path: Schema.String.annotate({ description: "File or directory to read" }),
   offset: ReadToolFileSystem.PageInput.fields.offset.annotate({
-    description: "The line or directory entry to start reading from (1-based)",
+    description: "First line or entry to read (1-based)",
   }),
   limit: ReadToolFileSystem.PageInput.fields.limit.annotate({
-    description: "The maximum number of lines or directory entries to read (defaults to and capped at 2000)",
+    description: "Maximum lines or entries (default and cap 2000)",
   }),
 })
 export const Input = LocationInput
@@ -37,9 +37,9 @@ const description = (codemode: boolean) =>
         "Use `Bun.file` to read files without these limits.",
       ].join(" ")
     : [
-        "Read the contents of a file or directory. Supports text files, images, and PDFs.",
-        "Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line.",
-        "Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        "Read a file (text, image or PDF) or list a directory.",
+        "Text lines are prefixed with `<line>: `, which is not part of the file.",
+        "Use offset and limit for large files; prefer one larger read over many small ones.",
       ].join(" ")
 
 export const Plugin = {

@@ -51,7 +51,7 @@ export const Plugin = {
               }
             : { codemode: false, permission: "edit" },
           description:
-            "Writes a file to the local filesystem, overwriting if one exists.\n\nMissing parent directories are created automatically.\n\nUse this tool to create new files or overwrite existing files. For partial changes, use the edit tool instead.",
+            "Create or overwrite a file, creating parent directories as needed. Use edit for partial changes.",
           input: Input,
           output: Output,
           execute: (input, context) =>
