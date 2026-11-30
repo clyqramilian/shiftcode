@@ -126,6 +126,23 @@ A server is started only when it does not already answer (LM Studio on port 1234
 runs detached and keeps serving after shiftcode exits; its output goes to `~/.local/state/shiftcode/<name>.log`.
 MoEShift needs an existing configuration, since its setup wizard cannot run in the background.
 
+### Claude Code sessions
+
+The `claude_code` tool lets a shiftcode agent hand a task to Claude Code and continue it later. It runs the
+`claude` command you have installed, with your own installation and login, as `claude -p` in the project
+directory; shiftcode never reads or forwards Claude credentials. Usage counts against your Claude plan or API
+key like any other Claude Code session.
+
+- `run` starts a session, or continues one when given its `sessionID`, and returns the final answer, session
+  ID, turns and estimated API cost (what the run would cost at API prices; a Claude subscription is not
+  billed). Options: `directory`, `permissionMode` (`default`, `acceptEdits`, `plan`), `model`,
+  `timeout` (default 600 s).
+- `list` shows the Claude Code sessions started from the current shiftcode session; `stop` ends a running one.
+
+Claude Code starts without shiftcode's context, so the agent describes the task fully. In `default` mode it
+cannot use tools that need approval. `SHIFTCODE_CLAUDE_BIN` points the tool at another `claude` binary. To turn
+the tool off, deny it: `{ "permissions": [{ "action": "claude_code", "resource": "*", "effect": "deny" }] }`.
+
 ## Measuring
 
 `script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each
