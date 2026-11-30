@@ -39,6 +39,9 @@ const beginsOutput = (event: LLMEvent) =>
   event.type === "tool-input-error" ||
   event.type === "tool-call"
 
+/** A server's progress figure as a non-negative integer. */
+const count = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0)
+
 const INPUT_EXCERPT_LIMIT = 2048
 
 type InputExcerpt = {
@@ -562,6 +565,18 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         }
         return
       case "finish":
+        return
+      // shiftcode: progress only matters while the prompt is being read; servers may repeat it with output.
+      case "prompt-progress":
+        if (firstTokenPublished) return
+        yield* bus.publish(SessionEvent.Step.Progress, {
+          sessionID: input.sessionID,
+          assistantMessageID,
+          total: count(event.total),
+          cache: count(event.cache),
+          processed: count(event.processed),
+          time: count(event.timeMs),
+        })
         return
     }
   }, Effect.uninterruptible)
