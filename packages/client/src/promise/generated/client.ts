@@ -87,6 +87,8 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
+  ExperimentalSessionWarmupInput,
+  ExperimentalSessionWarmupOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -1110,6 +1112,18 @@ export function make(options: ClientOptions) {
                 timezone: input?.["timezone"],
                 tools: input?.["tools"],
               },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        warmup: (input?: ExperimentalSessionWarmupInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionWarmupOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/warmup`,
+              body: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,

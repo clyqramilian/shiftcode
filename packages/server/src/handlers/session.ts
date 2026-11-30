@@ -123,6 +123,18 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.warmup",
+        Effect.fn(function* (ctx) {
+          return {
+            data: yield* session.warmup({
+              location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
+              agent: ctx.payload.agent,
+              model: ctx.payload.model,
+            }),
+          }
+        }),
+      )
+      .handle(
         "session.import",
         Effect.fn(function* (ctx) {
           return {

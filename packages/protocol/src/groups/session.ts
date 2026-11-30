@@ -191,6 +191,32 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      // shiftcode: prompt warm-up for local single-slot model servers.
+      HttpApiEndpoint.post("session.warmup", "/api/experimental/session/warmup", {
+        payload: Schema.Struct({
+          location: Location.PublicRef.pipe(Schema.optional).annotate({
+            description: "Where the next session will be created. Defaults to the server's working directory.",
+          }),
+          agent: Agent.ID.pipe(Schema.optional),
+          model: Model.Ref.pipe(Schema.optional),
+        }),
+        success: Schema.Struct({
+          data: Schema.Struct({
+            started: Schema.Boolean.annotate({
+              description: "False when a session request or another warm-up is already running.",
+            }),
+          }),
+        }).annotate({ identifier: "SessionWarmupResponse" }),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.warmup",
+          summary: "Warm up a new session's prompt",
+          description:
+            "Send, in the background, the system prompt and tools the first request of a new session with this location, agent and model would start with, plus a placeholder message and one output token, so a local server has that prefix cached. Sent only when the model's server is on a loopback address. Nothing is stored. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.create", "/api/session", {
         payload: Schema.Struct({
           id: Session.ID.pipe(Schema.optional).annotate({
