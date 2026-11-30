@@ -1,0 +1,139 @@
+name: shiftcode-release
+
+# Builds the shiftcode CLI for Apple silicon and attaches it to a GitHub release.
+#
+# Start a release by pushing a tag `shiftcode-v<version>` (for example `shiftcode-v0.1.0`), or run this workflow by
+# hand with a version; the run then creates the tag on the commit it ran from. Every build uses the `shiftcode`
+# release channel, which turns on shiftcode's defaults and turns off opencode's self-update.
+#
+# When the repository has a HOMEBREW_TAP_TOKEN secret (a token that can push to clyqramilian/homebrew-tap), the
+# run also updates Formula/shiftcode.rb there. Without it, the run prints the formula in its summary instead.
+on:
+  push:
+    tags:
+      - "shiftcode-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, without a leading v (for example 0.1.0)
+        required: true
+        type: string
+
+concurrency:
+  group: shiftcode-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: release (darwin-arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Read version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            version=${GITHUB_REF_NAME#shiftcode-v}
+          else
+            version=${INPUT_VERSION#v}
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Version '$version' is not a semantic version such as 0.1.0"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=shiftcode-v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Build
+        working-directory: packages/cli
+        env:
+          OPENCODE_CHANNEL: shiftcode
+          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+        run: bun run build --single --skip-web-ui
+
+      - name: Check the binary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          reported=$(packages/cli/dist/cli-darwin-arm64/bin/shiftcode --version)
+          echo "$reported"
+          test "$reported" = "shiftcode v$VERSION"
+
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="shiftcode-$VERSION-darwin-arm64.tar.gz"
+          tar -C packages/cli/dist/cli-darwin-arm64/bin -czf "$archive" shiftcode
+          shasum -a 256 "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(cut -d' ' -f1 "$archive.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          # A rerun replaces the assets of the release it already created.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          shiftcode $VERSION for macOS on Apple silicon.
+
+          \`\`\`sh
+          brew install clyqramilian/tap/shiftcode
+          \`\`\`
+
+          Or download \`$ARCHIVE\`, unpack it and put \`shiftcode\` on your PATH.
+          EOF
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "shiftcode $VERSION" \
+            --notes-file notes.md
+
+      - name: Update Homebrew formula
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          script/shiftcode/formula.sh "$VERSION" "$SHA256" > shiftcode.rb
+          if [ -z "$TAP_TOKEN" ]; then
+            {
+              echo "No HOMEBREW_TAP_TOKEN secret: commit this as Formula/shiftcode.rb in clyqramilian/homebrew-tap."
+              echo
+              echo '```ruby'
+              cat shiftcode.rb
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/clyqramilian/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp shiftcode.rb tap/Formula/shiftcode.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/shiftcode.rb
+          if git diff --cached --quiet; then
+            echo "Formula/shiftcode.rb is already up to date."
+            exit 0
+          fi
+          git commit -m "shiftcode $VERSION"
+          git push
