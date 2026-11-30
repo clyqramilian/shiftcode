@@ -267,6 +267,10 @@ export const Info = Schema.Struct({
       }),
     }),
   ).annotate({ description: "shiftcode: local model servers to start with the interface" }),
+  warmup: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "shiftcode: when the interface opens on a new session, send its system prompt and tools to a local model server while you type (default true in release builds)",
+  }),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 

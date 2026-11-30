@@ -91,6 +91,7 @@ import { FrecencyProvider } from "./prompt/frecency"
 import { PromptStashProvider } from "./prompt/stash"
 import { Toast, ToastProvider, useToast } from "./ui/toast"
 import * as Autostart from "./autostart"
+import * as Warmup from "./warmup"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
 import * as Model from "./util/model"
 import { ArgsProvider, useArgs, type Args } from "./context/args"
@@ -654,8 +655,10 @@ function App() {
   })
 
   // shiftcode: start the local model servers enabled under `autostart` once, when the interface opens.
+  let autostarted: Promise<readonly Autostart.Outcome[]> = Promise.resolve([])
   onMount(() => {
-    void Autostart.start(config.data.autostart).then((outcomes) => {
+    autostarted = Autostart.start(config.data.autostart)
+    void autostarted.then((outcomes) => {
       for (const outcome of outcomes) {
         if (outcome.type === "started")
           toast.show({ variant: "info", message: `Starting ${outcome.server.name} (log: ${outcome.log})` })
@@ -758,6 +761,31 @@ function App() {
       .fork({ sessionID: args.sessionID })
       .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
       .catch(toast.error)
+  })
+
+  // shiftcode: once per start, when the interface opens on a new session, send that session's prompt prefix to a local
+  // model server while the user types. The server skips it for a remote model or while a session request runs.
+  let warmed = false
+  createEffect(() => {
+    if (warmed || !Warmup.enabled({ channel: app.channel, setting: config.data.warmup })) return
+    if (!plugins.ready() || client.connection.status() !== "connected") return
+    if (args.prompt || args.continue || args.sessionID || route.data.type !== "home") return
+    const agent = local.agent.current()
+    const selection = local.model.selection()
+    if (!agent || !selection) return
+    warmed = true
+    const input = {
+      location: location.ref ?? data.location.default(),
+      agent: agent.id,
+      model: { providerID: selection.providerID, id: selection.modelID, variant: selection.variant },
+    }
+    void autostarted
+      .then(Warmup.serversReady)
+      // A message sent in the meantime is already the first request; a warm-up now would only queue behind it.
+      .then((ready) =>
+        ready && route.data.type === "home" ? client.api.experimental.session.warmup(input) : undefined,
+      )
+      .catch(() => {})
   })
 
   // Opens the release highlights once after an update, but only into an idle home screen during startup.

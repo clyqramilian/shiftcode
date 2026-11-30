@@ -128,6 +128,27 @@ Background summaries (written ahead of time, before compaction is due) run only 
 them, so they never compete with the session for a local server. `"compaction": { "background": false }`
 turns them off.
 
+### Prompt warm-up
+
+A new session's first request reads the whole system prompt and tool list, about 3,900 tokens, before the
+first output token: 28 seconds on the M6 MacBook. When the interface opens on a new session (not with
+`--continue` or `--session`), release builds send that prefix while you type: one request built exactly like
+the first one, with the same system prompt, tools and options, plus a placeholder message, capped at one
+output token. Its output is discarded, and it creates no session, messages, title or usage. MoEShift keeps a
+checkpoint just before the latest user message, so the first real request should then read only your message.
+
+It is sent only when the selected model's server is on this machine (`127.0.0.1`, `localhost`, `[::1]`), at
+most once per start, never while a session request runs, and after a server started by `autostart` answers.
+Once sent it is never cancelled. The trade-off: it holds MoEShift's single slot for one prompt read (a
+message you send meanwhile waits for it), and it replaces the conversation MoEShift had cached, so continuing
+an older session afterwards reads that session again. The gain is inferred from MoEShift's code, not yet
+measured; `script/shiftcode/cache-probe.mjs` (see [Measuring](#measuring)) shows it on your machine as "first
+request after warm-up". To turn it off, in `~/.config/shiftcode/cli.json`:
+
+```json
+{ "warmup": false }
+```
+
 ### Starting LM Studio and MoEShift with shiftcode
 
 shiftcode can start the local servers it depends on when the interface opens. Turn them on from the command

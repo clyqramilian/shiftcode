@@ -33,7 +33,7 @@ export const servers = {
   },
 } satisfies Record<keyof Settings, Server>
 
-async function answers(url: string) {
+export async function answers(url: string) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(1_000) })
     return response.ok
