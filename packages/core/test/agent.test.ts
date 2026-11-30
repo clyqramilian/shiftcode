@@ -177,13 +177,14 @@ describe("Agent", () => {
       expect(compaction?.system).toBeUndefined()
       expect(compaction?.model).toBeUndefined()
       expect(compaction?.request).toEqual(Agent.Info.default(Agent.ID.make("compaction")).request)
-      // The build agent adds the question allow and shiftcode's lean denies on top of the shared defaults.
-      const lean = new Set<string>(AgentPlugin.SHIFTCODE_LEAN_DENY)
-      expect(compaction?.permissions).toEqual(
-        permissions.filter((rule) => rule.action !== "question" && !(lean.has(rule.action) && rule.effect === "deny")),
-      )
-      for (const action of AgentPlugin.SHIFTCODE_LEAN_DENY)
-        expect(Permission.evaluate(action, "*", permissions).effect).toBe("deny")
+      // The build agent adds only the question allow on top of what compaction has, shiftcode's lean denies included.
+      expect(compaction?.permissions).toEqual(permissions.filter((rule) => rule.action !== "question"))
+      for (const item of agents.filter((item) => item.id !== "title" && item.id !== "summary")) {
+        for (const action of AgentPlugin.SHIFTCODE_LEAN_DENY)
+          expect(Permission.evaluate(action, "*", item.permissions).effect).toBe("deny")
+        // Subagents stay available outside release builds wherever the agent allowed them.
+        if (item.mode === "primary") expect(Permission.evaluate("subagent", "*", item.permissions).effect).toBe("allow")
+      }
       // Claude Code runs use the user's Claude plan, so every agent that can reach the tool asks first.
       expect(Permission.evaluate("claude_code", "/project", permissions).effect).toBe("ask")
       const general = yield* agent.get(Agent.ID.make("general"))

@@ -4,10 +4,17 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 
-// Tools the default agent leaves out: the skills list, which lists every discovered skill in the prompt, and
+// Tools the built-in agents leave out: the skills list, which lists every discovered skill in the prompt, and
 // image and video generation. Config permissions are evaluated after these, so an `allow` rule for the same
 // action brings a tool back.
 export const SHIFTCODE_LEAN_DENY = ["skill", "generate_image", "generate_video"] as const
+
+/**
+ * shiftcode: deny rules pushed on every built-in agent, so all of them send the same tool list and Code Mode
+ * catalog. Tool definitions sit at the start of the prompt, and MoEShift reads the whole conversation again
+ * whenever they change, as they would on every switch between Build and Plan if the agents differed.
+ */
+export const leanDeny = () => SHIFTCODE_LEAN_DENY.map((action) => ({ action, resource: "*", effect: "deny" as const }))
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
@@ -57,17 +64,13 @@ Rules:
 export const Plugin = define({
   id: "opencode.agent",
   effect: Effect.fn(function* (ctx) {
+    const lean = leanDeny()
     yield* ctx.agent.transform((editor) => {
       editor.update(Agent.defaultID, (item) => {
         item.name = Agent.Name.make("Build")
         item.description = "The default agent. Executes tools based on configured permissions."
         item.mode = "primary"
-        item.permissions.push(
-          { action: "question", resource: "*", effect: "allow" },
-          // shiftcode: keep the request lean for local models. Each of these adds hundreds to
-          // thousands of prompt tokens per request; re-allow any of them in the config.
-          ...SHIFTCODE_LEAN_DENY.map((action) => ({ action, resource: "*", effect: "deny" as const })),
-        )
+        item.permissions.push({ action: "question", resource: "*", effect: "allow" })
       })
 
       editor.update(Agent.ID.make("general"), (item) => {
@@ -124,6 +127,10 @@ export const Plugin = define({
         item.system = PROMPT_SUMMARY
         item.permissions.push({ action: "*", resource: "*", effect: "deny" })
       })
+
+      // shiftcode: last, so no built-in rule above re-allows them. Config rules come later still and win.
+      for (const id of ["build", "general", "explore", "compaction"])
+        editor.update(Agent.ID.make(id), (item) => item.permissions.push(...lean))
     })
   }),
 })
