@@ -4,6 +4,7 @@ import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
+import { App } from "../app.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
@@ -91,6 +92,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const agents = yield* Agent.Service
+    const app = yield* App.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
     const db = (yield* Database.Service).db
@@ -214,7 +216,7 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
-          CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeInstructions.make(tools.codeModeCatalog, { compact: App.shiftcodeDefaults(app) }),
           CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
           loaded.mcp,
           loaded.references,
@@ -273,6 +275,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    App.node,
     CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,

@@ -45,19 +45,23 @@ export type Summary = typeof Summary.Type
 
 export type Options = {
   readonly budget?: number
+  /**
+   * shiftcode: list namespaces only, without pinned tools or any other signature. Release builds use it: on a
+   * local model every catalog token is processed again for each new session, and the model finds signatures
+   * with `search()`. Pinned tools stay callable; only their listing goes.
+   */
+  readonly compact?: boolean
 }
 
 const DESCRIPTION_LIMIT = 2_000
 const CHARACTERS_PER_TOKEN = 4
-declare const OPENCODE_CHANNEL: string | undefined
-// shiftcode release builds list namespaces and pinned tools only: on a local model every catalog token is
-// processed again for each new session, and the model finds other signatures with `search()`.
-const INLINE_BUDGET = typeof OPENCODE_CHANNEL === "string" && OPENCODE_CHANNEL === "shiftcode" ? 0 : 2_000
+const INLINE_BUDGET = 2_000
 
 // Keep every namespace visible, then select full listings one per namespace per round, in path order, until the
 // inline budget is exhausted. The selection depends only on the tools, and only selected signatures are rendered.
 export function summarize(inventory: Inventory, options: Options = {}): Summary {
-  const budget = options.budget ?? INLINE_BUDGET
+  const compact = options.compact === true
+  const budget = compact ? 0 : (options.budget ?? INLINE_BUDGET)
   const flattened = flatten(inventory.tools)
   const namespaces = [...Map.groupBy(flattened.tools, (tool) => tool.path.split(".", 1)[0] ?? tool.path)]
     .sort(([left], [right]) => {
@@ -77,7 +81,7 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
         ...(description === undefined ? {} : { description }),
         tools: sorted.map((entry) => entry.path),
         selectionOrder: sorted.filter((entry) => !entry.tool.pinned),
-        selectedListings: sorted.filter((entry) => entry.tool.pinned).map(listing),
+        selectedListings: compact ? [] : sorted.filter((entry) => entry.tool.pinned).map(listing),
         selectionIndex: 0,
       }
     })

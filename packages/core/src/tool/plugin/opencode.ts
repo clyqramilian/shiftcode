@@ -9,6 +9,7 @@ import { Session } from "@opencode/schema/session"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Schema } from "effect"
 import { toolFailure } from "../runtime.js"
+import { App } from "../../app.js"
 import { FileAccess } from "../../file-access.js"
 import { Git } from "../../git.js"
 import { Permission } from "../../permission.js"
@@ -109,9 +110,13 @@ export const Plugin = {
               : undefined
         if (text) event.system.push(SystemPart.make(text))
       })
-    yield* ctx.session.hook("context", hook)
-    yield* ctx.session.hook("compaction", hook)
-    yield* ctx.session.hook("generate", hook)
+    // shiftcode: release builds leave the hint out. Its tools are no longer listed in the catalog, and the
+    // namespace description already says that `opencode` works with sessions and worktrees.
+    if (!App.shiftcodeDefaults(ctx.app)) {
+      yield* ctx.session.hook("context", hook)
+      yield* ctx.session.hook("compaction", hook)
+      yield* ctx.session.hook("generate", hook)
+    }
     yield* ctx.tool
       .transform((draft) => {
         draft.namespace({
