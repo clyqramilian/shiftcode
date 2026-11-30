@@ -132,7 +132,10 @@ export const Plugin = define({
 
     const hook = (tracked: boolean) => (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
-        const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
+        // shiftcode: a prompt warm-up runs these hooks for a Session that is never stored; there is nothing to warm.
+        const found = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.option)
+        if (Option.isNone(found)) return
+        const session = found.value
         if (session.parentID) return
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)

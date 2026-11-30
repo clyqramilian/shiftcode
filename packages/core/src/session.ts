@@ -1,7 +1,7 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
+import { DateTime, Effect, FiberSet, Layer, Context, Option, Stream } from "effect"
 import { LLMClient } from "@opencode/ai/effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
@@ -50,6 +50,8 @@ import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
+import { SessionWarmup } from "./session/warmup.js"
+import { Money } from "@opencode/schema/money"
 import { SessionCommand } from "./session/command.js"
 import {
   SessionMove,
@@ -254,6 +256,16 @@ export interface Interface {
   ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | CompactionConflictError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+  /**
+   * shiftcode: sends, in the background, the prompt prefix the first request of a new Session at `location` would
+   * send, so a local single-slot server has it cached by then. Nothing is stored. Not started while a Session request
+   * or another warm-up is running.
+   */
+  readonly warmup: (input: {
+    readonly location: Location.Ref
+    readonly agent?: Agent.ID
+    readonly model?: Model.Ref
+  }) => Effect.Effect<{ readonly started: boolean }>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
@@ -296,6 +308,9 @@ const layer = Layer.effect(
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.make()
+    // shiftcode: prompt warm-ups in flight; at most one runs at a time.
+    const warmups = yield* FiberSet.make<SessionWarmup.Outcome>()
+    const idle = execution.active.pipe(Effect.map((active) => active.size === 0))
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
@@ -548,6 +563,36 @@ const layer = Layer.effect(
       compact: (input) => sessions.forSession(input.sessionID).compact(input),
       wait: (sessionID) => sessions.forSession(sessionID).wait(),
       active: execution.active,
+      warmup: Effect.fn("Session.warmup")(function* (input) {
+        if ((yield* FiberSet.size(warmups)) > 0 || !(yield* idle)) return { started: false }
+        const location = LocationServiceMap.canonical(input.location)
+        const project = yield* projects.resolve(location.directory)
+        const now = yield* DateTime.now
+        // The Session the first request would come from, as `create` would store it, but not stored.
+        const session = SessionSchema.Info.make({
+          id: SessionSchema.ID.create(),
+          projectID: project.id,
+          agent: input.agent,
+          model: input.model && { ...input.model, variant: input.model.variant ?? Model.VariantID.make("default") },
+          cost: Money.USD.make(0),
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          location,
+          subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
+          time: { created: now, updated: now },
+        })
+        // Detached from the caller: a prompt read that is cancelled is lost, so the warm-up is never aborted once sent.
+        yield* FiberSet.run(
+          warmups,
+          SessionWarmup.run({ session, idle }).pipe(
+            Effect.provideService(Instance.Service, instances),
+            Effect.provideService(Database.Service, database),
+            Effect.provideService(LLMClient.Service, llm),
+            Effect.tap((outcome) => Effect.logInfo("prompt warm-up", { ...outcome, location: location.directory })),
+            Effect.tapCause((cause) => Effect.logWarning("prompt warm-up failed", { cause })),
+          ),
+        )
+        return { started: true }
+      }),
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })
