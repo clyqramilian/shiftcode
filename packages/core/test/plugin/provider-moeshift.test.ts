@@ -71,6 +71,8 @@ describe("MoEShiftPlugin", () => {
       expect(yield* models.get(providerID, Model.ID.make("small-local"))).toMatchObject({
         limit: { context: 65_536, output: 16_384 },
       })
+      // With no model configured, the first MoEShift model is the default rather than a cloud model.
+      expect((yield* models.default())?.id).toBe(Model.ID.make("qwen-local"))
     }),
   )
 
@@ -131,7 +133,7 @@ describe("MoEShiftPlugin", () => {
     }),
   )
 
-  it.effect("lets a configured moeshift provider win", () =>
+  it.effect("lets a configured moeshift provider and default model win", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
@@ -144,6 +146,7 @@ describe("MoEShiftPlugin", () => {
             new Document({
               type: "document",
               info: Schema.decodeUnknownSync(Info)({
+                model: "moeshift/small-local",
                 providers: {
                   moeshift: {
                     name: "My MoEShift",
@@ -166,6 +169,7 @@ describe("MoEShiftPlugin", () => {
       expect(provider?.settings?.baseURL).toBe("http://studio.local:8080/v1")
       const model = yield* models.get(providerID, Model.ID.make("qwen-local"))
       expect(model).toMatchObject({ name: "Qwen", limit: { context: 65_536, output: 32_768 } })
+      expect((yield* models.default())?.id).toBe(Model.ID.make("small-local"))
     }),
   )
 })
