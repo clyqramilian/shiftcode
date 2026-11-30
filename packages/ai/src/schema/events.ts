@@ -303,6 +303,20 @@ export const MediaEvent = Schema.Struct({
 }).annotate({ identifier: "LLM.Event.Media" })
 export type MediaEvent = Schema.Schema.Type<typeof MediaEvent>
 
+/**
+ * shiftcode: how far a local server has read the prompt, from llama.cpp's `prompt_progress` (sent when the request
+ * sets `return_progress`). Token counts include `cache`, the tokens reused from the server's cache; `timeMs` is the
+ * time since the read started. Live only: it carries no output.
+ */
+export const PromptProgress = Schema.Struct({
+  type: Schema.tag("prompt-progress"),
+  total: Schema.Number,
+  cache: Schema.Number,
+  processed: Schema.Number,
+  timeMs: Schema.Number,
+}).annotate({ identifier: "LLM.Event.PromptProgress" })
+export type PromptProgress = Schema.Schema.Type<typeof PromptProgress>
+
 /** One provider frame as received, emitted before the events parsed from it when the request sets `includeRaw`. */
 export const RawEvent = Schema.Struct({
   type: Schema.tag("raw"),
@@ -329,6 +343,7 @@ const llmEventTagged = Schema.Union([
   StepFinish,
   Finish,
   RawEvent,
+  PromptProgress,
 ]).pipe(Schema.toTaggedUnion("type"))
 
 type WithID<Event extends { readonly id: unknown }, ID> = Omit<Event, "type" | "id"> & { readonly id: ID | string }
@@ -382,6 +397,7 @@ export const LLMEvent = Object.assign(llmEventTagged, {
       usage: input.usage === undefined ? undefined : Usage.from(input.usage),
     }),
   raw: RawEvent.make,
+  promptProgress: PromptProgress.make,
   is: {
     compaction: llmEventTagged.guards.compaction,
     stepStart: llmEventTagged.guards["step-start"],
@@ -401,6 +417,7 @@ export const LLMEvent = Object.assign(llmEventTagged, {
     stepFinish: llmEventTagged.guards["step-finish"],
     finish: llmEventTagged.guards.finish,
     raw: llmEventTagged.guards.raw,
+    promptProgress: llmEventTagged.guards["prompt-progress"],
   },
 })
 export type LLMEvent = Schema.Schema.Type<typeof llmEventTagged>

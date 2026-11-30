@@ -347,6 +347,12 @@ export const OpenAIChatEvent = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 export type OpenAIChatEvent = Schema.Schema.Type<typeof OpenAIChatEvent>
+
+// shiftcode: llama.cpp streams how far it has read the prompt in a top-level `prompt_progress` when the request sets
+// `return_progress`; those chunks carry an empty assistant delta. A malformed one is ignored, like other unknown fields.
+const decodePromptProgress = Schema.decodeUnknownOption(
+  Schema.Struct({ total: Schema.Number, cache: Schema.Number, processed: Schema.Number, time_ms: Schema.Number }),
+)
 const DONE = "[DONE]" as const
 const OpenAIChatStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(OpenAIChatEvent)])
 
@@ -1137,6 +1143,16 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       })
     }
     const events: LLMEvent[] = []
+    const progress = Option.getOrUndefined(decodePromptProgress(event.prompt_progress))
+    if (progress)
+      events.push(
+        LLMEvent.promptProgress({
+          total: progress.total,
+          cache: progress.cache,
+          processed: progress.processed,
+          timeMs: progress.time_ms,
+        }),
+      )
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
