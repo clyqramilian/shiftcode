@@ -178,6 +178,30 @@ Keys that are not opencode options go into the request body as they are:
 }
 ```
 
+### Exact edits
+
+A failed edit costs a local model a full extra round trip: the error, then a corrected call, with the prompt read
+again at 30–200 tokens per second. A MoEShift build with the `substring-edit-constraint` branch can prevent the
+most common failure: while the model writes an edit's `oldString`, it allows only tokens that keep it an exact
+substring of the file. Turn it on in shiftcode with:
+
+```json
+{ "experimental": { "edit_constraint": true } }
+```
+
+or `OPENCODE_FLAGS=edit_constraint`. Each request to a `moeshift` model then carries, in a `moeshift` field of the
+request body, the current contents of the files the session has read, edited or written: read again from disk for
+every request, newest first, files over 1 MiB left out, at most 2 MiB in all. They are not part of the prompt. The
+system prompt, tools and messages are byte for byte the same as without the field, so MoEShift reads nothing more
+and its prompt cache still matches; only the request body grows, over localhost.
+
+- It needs the `substring-edit-constraint` branch in MoEShift. Leave it off with other builds.
+- It makes `oldString` an exact substring, not a unique one, so an edit can still match more than once.
+- Release builds offer read and edit as tools. With full Code Mode (`experimental.full_codemode`), which would put
+  them inside `execute` programs where MoEShift can't see them, they stay tools while this is on: about 1,200 more
+  characters of tool definitions.
+- `trace-proxy.mjs` (see [Measuring](#measuring)) lists `moeshift` under `extra` for each request that carries it.
+
 ### Compaction summaries
 
 Release builds summarize with the first preferred free OpenCode model that is available and whose context
