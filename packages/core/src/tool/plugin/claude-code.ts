@@ -8,8 +8,13 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Permission } from "../../permission.js"
+import { which } from "../../util/which.js"
 
 export const name = "claude_code"
+/** The `claude` command this tool runs. */
+export const binary = () => process.env.SHIFTCODE_CLAUDE_BIN ?? "claude"
+/** Whether that command is installed, so a run can start at all. */
+export const installed = () => which(binary()) !== null
 export const DEFAULT_TIMEOUT_SECONDS = 600
 export const MAX_TIMEOUT_SECONDS = 3600
 const MAX_OUTPUT_CHARS = 30_000
@@ -98,7 +103,7 @@ export const Plugin = {
 
     const run = (input: typeof Input.Type, owner: string, directory: string) =>
       Effect.callback<string, Error>((resume, signal) => {
-        const child = spawn(process.env.SHIFTCODE_CLAUDE_BIN ?? "claude", args({ ...input, prompt: input.prompt! }), {
+        const child = spawn(binary(), args({ ...input, prompt: input.prompt! }), {
           cwd: directory,
           stdio: ["ignore", "pipe", "pipe"],
           env: process.env,

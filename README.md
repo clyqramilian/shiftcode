@@ -320,6 +320,43 @@ To compare variants, run the same tasks with two configs that differ only in the
 `{}` and B `{ "experimental": { "tool_profile": "qwen", "todo": true } }`, with the eval suite or the
 [trace proxy](#measuring), and keep the default until the results favor a change.
 
+### When the model is stuck
+
+A local model in a loop, running the same failing test or missing the same edit again and again, costs minutes
+per round. Before each step shiftcode looks at what the model did since your last message for these signals:
+
+| Signal | Default |
+|---|---:|
+| The same shell command failing with the same output (timings and timestamps aside), counting only its own runs | 3 times in a row |
+| Edits of one file whose `oldString` did not match (or patches that failed to apply), with no successful edit of it in between | 3 |
+| The same tool call with the same arguments and the same result, with no file changed in between | 3 |
+| Steps in a row that run tools, change no file, and include at least two failures | 12 |
+
+A test loop whose output changes each run (red, different red, green) does not count. The first time a signal
+fires, shiftcode adds a short note at the end of the conversation, such as "You've run `bun test` 3 times with the
+same failure. Step back: re-read the error, state a hypothesis about its cause, then change your approach". It
+shows in the session as "Stuck check: …". The note goes after everything the model has already read, so the
+cached prompt is reused and only the note is new.
+
+If a signal fires again after the note, at half the count (2, 2, 2 and 6 steps), shiftcode asks you:
+
+- **Hand off to Claude Code**: shows a brief with the goal, what was tried, the latest failing output and the files
+  involved, and tells the model to pass it to the `claude_code` tool. The run still asks for your approval like any
+  other, since it uses your Claude plan. Offered only when `claude` is installed and the tool is not denied.
+- **Stop and let me steer**: ends the turn without another model request; your next message continues.
+- **Keep going**: the model continues, and the counts start over.
+
+A subagent has no one watching it, so instead of asking, it is told to stop and report what it tried; its parent
+decides what comes next. To tune the counts or turn this off:
+
+```json
+{ "experimental": { "stuck": { "command_failures": 4, "edit_misses": 3, "repeat": 3, "idle_steps": 15 } } }
+```
+
+```json
+{ "experimental": { "stuck": { "enabled": false } } }
+```
+
 ## Measuring
 
 `script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each
