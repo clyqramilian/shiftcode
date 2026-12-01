@@ -1123,9 +1123,15 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/session/warmup`,
-              body: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
+              body: {
+                location: input?.["location"],
+                agent: input?.["agent"],
+                model: input?.["model"],
+                sessionID: input?.["sessionID"],
+                draft: input?.["draft"],
+              },
               successStatus: 200,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 404],
               empty: false,
             },
             requestOptions,

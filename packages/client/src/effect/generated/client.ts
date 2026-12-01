@@ -854,7 +854,13 @@ const EndpointExperimentalSessionWarmup =
   (raw: RawClient["server.session"]) => (input?: ExperimentalSessionWarmupInput) =>
     preserveEffect<ExperimentalSessionWarmupOutput>()(
       raw["session.warmup"]({
-        payload: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
+        payload: {
+          location: input?.["location"],
+          agent: input?.["agent"],
+          model: input?.["model"],
+          sessionID: input?.["sessionID"],
+          draft: input?.["draft"],
+        },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),

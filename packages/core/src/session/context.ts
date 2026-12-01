@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import { Message } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -40,6 +41,7 @@ import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { MAX_STEPS_PROMPT } from "./runner/max-steps.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
@@ -90,6 +92,42 @@ export interface Interface {
     | undefined
   >
   readonly request: SessionModelRequest.Interface
+}
+
+/**
+ * shiftcode: the primary model request for the next step of a loaded context. The runner and the warm-up of an
+ * existing Session both build it here, so the warm-up sends the same prefix as the step that follows it.
+ */
+export const primaryRequest = (
+  request: SessionModelRequest.Interface,
+  loaded: Loaded,
+  options: {
+    readonly estimate: NonNullable<SessionModelRequest.Input["inputTokens"]>
+    readonly stepLimitReached?: boolean
+    readonly webSocket?: "session"
+  },
+) => {
+  const transcript = SessionModelRequest.baseTranscript({
+    agent: loaded.agent.info,
+    model: loaded.model,
+    tools: loaded.tools,
+    initial: loaded.initial,
+    messages: loaded.messages,
+  })
+  return request.primary({
+    session: loaded.session,
+    agent: loaded.agent.id,
+    model: loaded.model,
+    tools: loaded.tools,
+    system: transcript.system,
+    messages: options.stepLimitReached
+      ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+      : transcript.messages,
+    // Keep tool definitions on the final Step to preserve the provider's cached prefix.
+    toolChoice: options.stepLimitReached ? "none" : undefined,
+    webSocket: options.webSocket,
+    inputTokens: options.estimate,
+  })
 }
 
 /** Location-scoped model-context loader for durable Session Steps. */

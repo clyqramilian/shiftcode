@@ -557,8 +557,13 @@ export type ExperimentalSessionWarmupInput = {
   readonly location?: Location.PublicRef | undefined
   readonly agent?: Agent.ID | undefined
   readonly model?: Model.Ref | undefined
+  readonly sessionID?: Session.ID | undefined
+  readonly draft?: string | undefined
 }
-export type ExperimentalSessionWarmupOutput = { readonly started: boolean }
+export type ExperimentalSessionWarmupOutput = {
+  readonly started: boolean
+  readonly reason?: "busy" | "remote" | undefined
+}
 export type ExperimentalSessionWarmupOperation<E = never> = (
   input?: ExperimentalSessionWarmupInput,
 ) => Effect.Effect<ExperimentalSessionWarmupOutput, E>
