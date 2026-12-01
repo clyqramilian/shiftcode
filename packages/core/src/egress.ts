@@ -4,7 +4,10 @@ import { Egress } from "@opencode/schema/egress"
 import { SessionID } from "@opencode/schema/session-id"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { sql } from "drizzle-orm"
+import type { Database } from "./database/database.js"
 import { KV } from "./kv.js"
+import { KVTable } from "./kv/sql.js"
 import { SessionStore } from "./session/store.js"
 
 // shiftcode: a ledger of requests that carried session content off the machine. It keeps metadata only (time,
@@ -98,6 +101,22 @@ const layer = Layer.effect(
 )
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [KV.node, SessionStore.node] })
+
+/**
+ * Deletes a deleted session's ledger: the entries filed under it as a top-level session, and its own entries filed
+ * under an ancestor. Runs in the session's deletion projection, since KV rows have no foreign key to cascade from.
+ * Compares prefixes with substr, because `_` in session IDs is a LIKE wildcard.
+ */
+export const removeSession = (db: Database.Interface["db"], sessionID: SessionID) => {
+  const own = `${PREFIX}${sessionID}:`
+  return db
+    .delete(KVTable)
+    .where(
+      sql`substr(${KVTable.key}, 1, ${PREFIX.length}) = ${PREFIX} and (substr(${KVTable.key}, 1, ${own.length}) = ${own} or json_extract(${KVTable.value}, '$.sessionID') = ${sessionID})`,
+    )
+    .run()
+    .pipe(Effect.orDie)
+}
 
 /** The host of a URL, or the input itself when it is already a host. Lower case, without IPv6 brackets. */
 export function hostOf(destination: string) {

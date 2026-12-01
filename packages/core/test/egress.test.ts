@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Egress } from "@opencode/core/egress"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Session } from "@opencode/schema/session"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(LayerNode.compile(LayerNode.group([Egress.node, Database.node])))
+const it = testEffect(LayerNode.compile(LayerNode.group([Egress.node, Database.node, Bus.node, SessionProjector.node])))
 
 const insertSession = (id: Session.ID, parent?: Session.ID) =>
   Effect.gen(function* () {
@@ -119,6 +122,31 @@ describe("Egress ledger", () => {
         [grandchild, "example.com"],
       ])
       expect(yield* egress.list(grandchild)).toEqual([])
+    }),
+  )
+
+  it.effect("deletes a session's entries with the session", () =>
+    Effect.gen(function* () {
+      const egress = yield* Egress.Service
+      const bus = yield* Bus.Service
+      const root = Session.ID.make("ses_egress_deleted")
+      const child = Session.ID.make("ses_egress_deleted_child")
+      // Shares the root's ID as a prefix, so a loose prefix match would take its entries too.
+      const other = Session.ID.make("ses_egress_deletedx")
+      yield* insertSession(root)
+      yield* insertSession(child, root)
+      yield* insertSession(other)
+      yield* egress.record({ sessionID: root, destination: "https://openrouter.ai/api/v1", purpose: "model" })
+      yield* egress.record({ sessionID: child, destination: "https://example.com/page", purpose: "webfetch" })
+      yield* egress.record({ sessionID: other, destination: "https://openrouter.ai/api/v1", purpose: "model" })
+
+      // A subagent's own entries go with it, though they are filed under its parent.
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: child })
+      expect((yield* egress.list(root)).map((entry) => entry.sessionID)).toEqual([root])
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: root })
+      expect(yield* egress.list(root)).toEqual([])
+      expect((yield* egress.list(other)).map((entry) => entry.sessionID)).toEqual([other])
     }),
   )
 })
