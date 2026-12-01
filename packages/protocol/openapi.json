@@ -19209,6 +19209,9 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
+              "edit_constraint": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
