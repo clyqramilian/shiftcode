@@ -2700,6 +2700,13 @@ export type ConfigEntry =
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
         }
+        stuck?: {
+          enabled?: boolean
+          repeat?: number
+          edit_misses?: number
+          command_failures?: number
+          idle_steps?: number
+        }
         skills?: Array<string>
         commands?: {
           [x: string]: {

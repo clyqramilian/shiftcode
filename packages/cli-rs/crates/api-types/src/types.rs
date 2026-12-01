@@ -12852,6 +12852,20 @@ pub struct ConfigEntryDocumentInfoCompaction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoStuck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_misses: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_failures: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_steps: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoCommandsValue {
     pub template: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -13390,6 +13404,8 @@ pub struct ConfigEntryDocumentInfo {
     pub mcp: Option<ConfigEntryDocumentInfoMcp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<ConfigEntryDocumentInfoCompaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<ConfigEntryDocumentInfoStuck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
