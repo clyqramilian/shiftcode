@@ -51,14 +51,27 @@ export function egressLabel(entries: readonly EgressEntry[]) {
 }
 
 /**
- * The ledger of the Session's top-level Session, fetched when the Session changes or the server reconnects, and again
- * shortly after its family starts a step, calls a tool, compacts or is named, the moments a request can leave.
+ * The ledger of the Session's top-level Session. It is fetched only once there is reason to: when the family has a
+ * model reply (a request has been made) or the ledger is opened, and again shortly after the family starts a step,
+ * calls a tool, compacts or is named, the moments a request can leave. A failed or unsupported request shows nothing
+ * and is not retried.
  */
-export function createEgress(context: Plugin.Context, sessionID: Accessor<string | undefined>) {
+export function createEgress(
+  context: Plugin.Context,
+  sessionID: Accessor<string | undefined>,
+  options: { readonly eager?: boolean } = {},
+) {
   const [entries, setEntries] = createSignal<readonly EgressEntry[]>([])
   const root = createMemo(() => {
     const id = sessionID()
     return id && context.data.session.root(id)
+  })
+  const replied = createMemo(() => {
+    const id = root()
+    if (!id) return false
+    return [id, ...context.data.session.family(id)].some((member) =>
+      context.data.session.message.list(member)?.some((message) => message.type === "assistant"),
+    )
   })
   // A reply older than the latest request is dropped.
   const turn = { value: 0 }
@@ -66,13 +79,16 @@ export function createEgress(context: Plugin.Context, sessionID: Accessor<string
     const id = root()
     if (!id) return
     const current = ++turn.value
-    void context.client.experimental.egress.list({ sessionID: id }).then(
-      (next) => {
-        if (current === turn.value && root() === id) setEntries(next)
-      },
-      // A server without the ledger answers with an error; keep what is shown.
-      () => undefined,
-    )
+    // Wrapped so a synchronous throw from the transport is handled like a rejection.
+    void Promise.resolve()
+      .then(() => context.client.experimental.egress.list({ sessionID: id }))
+      .then(
+        (next) => {
+          if (current === turn.value && root() === id) setEntries(next)
+        },
+        // A server without the ledger answers with an error; keep what is shown.
+        () => undefined,
+      )
   }
   const timer: { value?: ReturnType<typeof setTimeout> } = {}
   const schedule = () => {
@@ -87,11 +103,15 @@ export function createEgress(context: Plugin.Context, sessionID: Accessor<string
         if (id && context.data.session.root(event.data.sessionID) === id) schedule()
       }),
     )
-  onCleanup(context.data.on("server.connected", load))
+  onCleanup(
+    context.data.on("server.connected", () => {
+      if (options.eager || replied()) load()
+    }),
+  )
+  createEffect(on(root, () => setEntries([])))
   createEffect(
-    on(root, () => {
-      setEntries([])
-      load()
+    on([root, replied], ([id, active]) => {
+      if (id && (options.eager || active)) load()
     }),
   )
   return entries
@@ -216,7 +236,7 @@ export function EgressDialog(props: { entries: Accessor<readonly EgressEntry[]> 
 }
 
 function LiveEgressDialog(props: { context: Plugin.Context; sessionID: string }) {
-  const entries = createEgress(props.context, () => props.sessionID)
+  const entries = createEgress(props.context, () => props.sessionID, { eager: true })
   return <EgressDialog entries={entries} />
 }
 
