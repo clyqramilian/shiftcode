@@ -1,8 +1,11 @@
+export * as Warmup from "./warmup"
+
 // shiftcode: prompt warm-up from the interface.
 //
 // When the interface opens on a new session, it asks the server to send the system prompt and tools of that session's
 // first request to the model, while the user is still typing. The server sends it only to a model server on this
-// machine, and only while no session request runs; see `SessionWarmup` in core.
+// machine, and only while no session request runs; see `SessionWarmup` in core. An existing session's composer asks for
+// its next request the same way (`component/prompt/warmup.ts`).
 import * as Autostart from "./autostart"
 
 /** Release builds warm up unless `"warmup": false` is set in cli.json. */
