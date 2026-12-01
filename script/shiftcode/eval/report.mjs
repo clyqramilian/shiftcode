@@ -22,11 +22,15 @@ const METRICS = [
   ["edit_misses", "Edit misses"],
 ]
 
+// Runs on a warm server are a different config: they never mix with cold ones. Results from before
+// cold starts existed have no `cache` and were warm.
+const config = (r) => (r.cache === "cold" ? r.harness : `${r.harness} (warm)`)
+
 export function summarize(results) {
-  const labels = [...new Set(results.map((r) => r.harness))]
+  const labels = [...new Set(results.map(config))]
   return Object.fromEntries(
     labels.map((label) => {
-      const mine = results.filter((r) => r.harness === label)
+      const mine = results.filter((r) => config(r) === label)
       const tasks = [...new Set(mine.map((r) => r.task))].sort()
       const runs = [...new Set(mine.map((r) => r.run))].sort((a, b) => a - b)
       // One suite run is the sum over tasks for a run number; a run number missing a task is left
@@ -54,6 +58,8 @@ export function summarize(results) {
           cache_ratio: cached / (cached + total(mine, "prompt_tokens") || 1),
           server_timings: mine.every((r) => r.server_timings),
           timed_out: mine.filter((r) => r.timed_out).length,
+          cold: mine[0].cache === "cold",
+          cold_but_cached: mine.filter((r) => r.cache === "cold" && r.first_cached_tokens > 0).length,
           suite,
           tasks: Object.fromEntries(
             tasks.map((task) => {
@@ -90,6 +96,13 @@ export function report(results, compare) {
     lines.push(`| ${name} | ${labels.map((l) => fmtSpread(summary[l].suite[key])).join(" | ")} |`)
   lines.push(`| Cache hit rate | ${labels.map((l) => pct(summary[l].cache_ratio)).join(" | ")} |`)
   lines.push(`| Timed out | ${labels.map((l) => summary[l].timed_out).join(" | ")} |`)
+  lines.push(`| Server cache at start | ${labels.map((l) => (summary[l].cold ? "cold" : "warm")).join(" | ")} |`)
+  const leaky = labels.filter((l) => summary[l].cold_but_cached)
+  if (leaky.length)
+    lines.push(
+      "",
+      `Some cold runs started with cached tokens (${leaky.map((l) => `${l}: ${summary[l].cold_but_cached}`).join(", ")}): the server kept prompt state after its slots were erased. Use --restart-cmd for a fully cold start.`,
+    )
   const noTimings = labels.filter((l) => !summary[l].server_timings)
   if (noTimings.length)
     lines.push(

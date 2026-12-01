@@ -4,7 +4,12 @@
 //
 //   node script/shiftcode/eval/run.mjs --harness shiftcode [--harness new=shiftcode --var new.bin=...]
 //     [--target http://127.0.0.1:8080] [--runs 3] [--tasks a,b] [--out dir] [--timeout 900] [--keep]
+//     [--warm | --restart-cmd '<shell command>']
 //   node script/shiftcode/eval/run.mjs --selftest
+//
+// Every run starts with a cold server: before it, the runner erases the server's slots (llama.cpp
+// `POST /slots/<id>?action=erase`), or runs --restart-cmd and waits for the server to answer again.
+// --warm keeps whatever the server has cached. Results record which, and the report keeps them apart.
 //
 // Each run copies a task's repo/ to a temp git repo, starts trace-proxy.mjs in front of --target,
 // runs the harness there with the task's prompt, then copies in the task's hidden/ tests (which the
@@ -20,6 +25,8 @@ const here = import.meta.dirname
 const repoRoot = path.resolve(here, "../../..")
 const args = parseArgs(process.argv.slice(2))
 const tasks = loadTasks(args.tasks)
+const cache = args.warm ? "warm" : "cold"
+const reset = args.warm ? "none" : args.restartCmd ? "restart" : "slot-erase"
 
 if (args.selftest) process.exit(selftest(tasks) ? 0 : 1)
 await main()
@@ -35,8 +42,14 @@ async function main() {
   const out = path.resolve(args.out ?? path.join(here, "results", new Date().toISOString().replace(/[:.]/g, "-")))
   fs.mkdirSync(out, { recursive: true })
   const resultsPath = path.join(out, "results.jsonl")
-  const done = new Set(readJsonl(resultsPath).map((r) => `${r.harness}/${r.task}/${r.run}`))
+  const done = new Set(readJsonl(resultsPath).map((r) => `${r.harness}/${r.cache ?? "warm"}/${r.task}/${r.run}`))
   if (!(await reachable(args.target))) fail(`No OpenAI-compatible server answers at ${args.target}/v1/models.`)
+  if (reset === "slot-erase" && !(await eraseSlots()))
+    fail(
+      `${args.target} does not let the runner erase its slots, so runs cannot start cold. llama.cpp serves ` +
+        "POST /slots/<id>?action=erase only when started with --slot-save-path. Start it that way, pass " +
+        "--restart-cmd '<command that restarts the server>', or pass --warm.",
+    )
   console.log(`${tasks.length} tasks x ${harnesses.length} harnesses x ${args.runs} runs -> ${out}`)
 
   // Runs interleave harnesses and tasks, so slow drift on the machine (heat, other load) spreads
@@ -44,7 +57,7 @@ async function main() {
   for (let run = 1; run <= args.runs; run++)
     for (const task of tasks)
       for (const harness of harnesses) {
-        if (done.has(`${harness.label}/${task.id}/${run}`)) continue
+        if (done.has(`${harness.label}/${cache}/${task.id}/${run}`)) continue
         const missing = missingTools(task)
         if (missing.length) {
           console.log(`skip ${task.id}: needs ${missing.join(", ")}`)
@@ -58,6 +71,14 @@ async function main() {
             `${result.cached_tokens} cached tokens), ${result.gen_tokens} generated, ${result.tool_errors} tool errors, ` +
             `${result.edit_misses} edit misses${result.timed_out ? ", TIMED OUT" : ""}`,
         )
+        if (cache === "cold" && result.first_cached_tokens > 0)
+          console.log(
+            `  warning: this cold run's first request reused ${result.first_cached_tokens} cached tokens. ` +
+              (reset === "restart"
+                ? "Check that --restart-cmd really stops the server."
+                : "The server kept prompt state after the slot erase (llama.cpp's --cache-ram prompt cache " +
+                  "survives it); use --restart-cmd for a fully cold start."),
+          )
       }
 
   const md = report(readJsonl(resultsPath))
@@ -66,8 +87,11 @@ async function main() {
 }
 
 async function runOne(task, harness, run, out) {
-  const dir = path.join(out, "runs", harness.label, task.id, String(run))
+  const dir = path.join(out, "runs", harness.label, cache, task.id, String(run))
   fs.mkdirSync(dir, { recursive: true })
+  if (reset === "slot-erase" && !(await eraseSlots()))
+    fail(`Erasing the server's slots failed before ${task.id} #${run}.`)
+  if (reset === "restart") await restartServer()
   const workdir = prepare(task)
   const tracePath = path.join(dir, "trace.jsonl")
   fs.rmSync(tracePath, { force: true })
@@ -110,6 +134,8 @@ async function runOne(task, harness, run, out) {
     task: task.id,
     harness: harness.label,
     run,
+    cache,
+    cache_reset: reset,
     pass: test.code === 0,
     exit_code: agent.code,
     timed_out: agent.timedOut,
@@ -122,6 +148,8 @@ async function runOne(task, harness, run, out) {
     gen_tokens: sum("predicted_n"),
     gen_s: sum("predicted_ms") / 1000,
     first_prompt_tokens: first ? (first.prompt_n ?? 0) + (first.cache_n ?? 0) : 0,
+    // Cached tokens on the run's very first request: 0 when the run really started cold.
+    first_cached_tokens: trace[0]?.cache_n ?? 0,
     max_prompt_tokens: Math.max(0, ...trace.map((t) => (t.prompt_n ?? 0) + (t.cache_n ?? 0))),
     tool_output_chars: trace.flatMap((t) => t.tool_results ?? []).reduce((n, r) => n + r.chars, 0),
     ...tools,
@@ -247,6 +275,44 @@ function substitute(value, vars) {
   return value
 }
 
+// Erases every slot's KV cache, so the next request has to process its whole prompt again.
+async function eraseSlots() {
+  const slots = await fetch(new URL("/slots", args.target), { signal: AbortSignal.timeout(10_000) })
+    .then((r) => (r.ok ? r.json() : undefined))
+    .catch(() => undefined)
+  const ids = Array.isArray(slots) ? slots.map((slot) => slot.id) : [0]
+  const erased = await Promise.all(
+    ids.map((id) =>
+      fetch(new URL(`/slots/${id}?action=erase`, args.target), { method: "POST", signal: AbortSignal.timeout(60_000) })
+        .then((r) => r.ok)
+        .catch(() => false),
+    ),
+  )
+  return erased.every(Boolean)
+}
+
+// --restart-cmd must have stopped the old server when it returns; the runner then waits for the new
+// one to finish loading.
+async function restartServer() {
+  const restarted = spawnSync("sh", ["-c", args.restartCmd], { stdio: "inherit" })
+  if (restarted.status !== 0) fail(`--restart-cmd exited with ${restarted.status}`)
+  const deadline = Date.now() + 600_000
+  while (Date.now() < deadline) {
+    if (await ready()) return
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
+  fail(`${args.target} did not answer within 10 minutes of --restart-cmd`)
+}
+
+// llama.cpp's /health answers 503 while the model loads; servers without /health fall back to the model list.
+async function ready() {
+  const health = await fetch(new URL("/health", args.target), { signal: AbortSignal.timeout(2000) }).catch(
+    () => undefined,
+  )
+  if (health?.status === 404) return reachable(args.target)
+  return Boolean(health?.ok)
+}
+
 async function reachable(target) {
   try {
     return (await fetch(new URL("/v1/models", target), { signal: AbortSignal.timeout(5000) })).ok
@@ -334,12 +400,15 @@ function parseArgs(argv) {
     else if (flag === "--tasks") out.tasks = value()
     else if (flag === "--out") out.out = value()
     else if (flag === "--keep") out.keep = true
+    else if (flag === "--warm") out.warm = true
+    else if (flag === "--restart-cmd") out.restartCmd = value()
     else if (flag === "--selftest") out.selftest = true
     else
       fail(
         `Unknown option ${flag}. See the comment at the top of ${path.relative(process.cwd(), import.meta.filename)}.`,
       )
   }
+  if (out.warm && out.restartCmd) fail("--warm and --restart-cmd contradict each other.")
   return out
 }
 

@@ -217,8 +217,26 @@ config, at a few minutes per run, takes two to three hours.
 
 The harness runs with your own shiftcode config (title and compaction models included) plus an `eval`
 provider that points at the proxy, set through `OPENCODE_CONFIG_CONTENT`; `--var model=<id>`,
-`--var context=<tokens>` and `--var bin=<path>` adjust it. Its sessions are created archived. MoEShift
-stays warm across runs, and runs of different configs and tasks alternate, so slow drift spreads evenly.
+`--var context=<tokens>` and `--var bin=<path>` adjust it. Its sessions are created archived. Runs of
+different configs and tasks alternate, so slow drift on the machine spreads evenly.
+
+**Cold and warm server cache.** By default every run starts with a cold server cache. Before each run the
+runner erases the server's slots with llama.cpp's `POST /slots/<id>?action=erase`; llama.cpp serves it only
+when started with `--slot-save-path`, and the runner stops with an explanation when the server refuses it.
+llama.cpp's `--cache-ram` prompt cache survives a slot erase, so the runner checks each cold run's first
+request: if it still reused cached tokens, the run prints a warning and the report counts it. A server
+restart clears everything. `--restart-cmd` runs a command before each run that stops the server and starts
+it again in the background, and the runner waits for `/health` before going on:
+
+```sh
+node script/shiftcode/eval/run.mjs --harness shiftcode \
+  --restart-cmd 'pkill -x moeshift; sleep 2; (moeshift >>~/.local/state/shiftcode/moeshift.log 2>&1 &)'
+```
+
+The command must have stopped the old server when it returns; adjust it to how MoEShift runs on your machine.
+A restart reloads the model before every run. `--warm` keeps the server's cache between runs, as in everyday
+use. Each result records `cache` (`cold` or `warm`) and `first_cached_tokens`, and the report shows warm runs
+as a separate config, `<label> (warm)`, so cold and warm runs never mix.
 
 **Comparing two configs.** Give each a label. To compare the installed shiftcode with a branch, build the
 branch the way `install.sh` does and point the second label at its binary:

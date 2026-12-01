@@ -8,6 +8,10 @@
 // text answer. Responses stream with llama.cpp-style `timings`; prompt tokens are estimated as
 // chars/4 and a single cached prompt (like one inference slot) gives `cache_n`. Requests without
 // tools (titles, summaries) get a short text answer.
+//
+// Like llama.cpp it serves /health, GET /slots and POST /slots/0?action=erase. MOCK_CACHE_RAM=1 also
+// keeps replaced prompts in a store that an erase leaves alone, like llama.cpp's --cache-ram;
+// MOCK_SLOTS=off answers the slot endpoints with 501, like a server that does not allow them.
 import http from "node:http"
 import fs from "node:fs"
 import path from "node:path"
@@ -15,6 +19,7 @@ import path from "node:path"
 const port = Number(process.argv[2] ?? 8080)
 const tasksDir = path.resolve(process.argv[3] ?? path.join(import.meta.dirname, "tasks"))
 let slot = ""
+const saved = []
 
 const tasks = fs.readdirSync(tasksDir).flatMap((id) => {
   const file = path.join(tasksDir, id, "prompt.md")
@@ -82,8 +87,13 @@ function plan(req) {
 
 function timings(req, out) {
   const prompt = JSON.stringify([req.messages, req.tools])
-  let common = 0
-  while (common < prompt.length && common < slot.length && prompt[common] === slot[common]) common++
+  const prefix = (other) => {
+    let n = 0
+    while (n < prompt.length && n < other.length && prompt[n] === other[n]) n++
+    return n
+  }
+  const common = Math.max(prefix(slot), ...saved.map(prefix))
+  if (process.env.MOCK_CACHE_RAM === "1" && slot) saved.push(slot)
   slot = prompt
   const total = Math.ceil(prompt.length / 4)
   const cache_n = Math.floor(common / 4)
@@ -97,6 +107,15 @@ http
     const chunks = []
     req.on("data", (c) => chunks.push(c))
     req.on("end", () => {
+      const url = new URL(req.url, "http://localhost")
+      if (url.pathname === "/health") return res.writeHead(200).end('{"status":"ok"}')
+      if (url.pathname.startsWith("/slots") && process.env.MOCK_SLOTS === "off") return res.writeHead(501).end()
+      if (url.pathname === "/slots") return res.writeHead(200).end(JSON.stringify([{ id: 0, is_processing: false }]))
+      if (url.pathname === "/slots/0" && req.method === "POST" && url.searchParams.get("action") === "erase") {
+        const n_erased = Math.ceil(slot.length / 4)
+        slot = ""
+        return res.writeHead(200).end(JSON.stringify({ id_slot: 0, n_erased }))
+      }
       if (req.url.endsWith("/models")) {
         res.writeHead(200, { "content-type": "application/json" })
         return res.end(JSON.stringify({ object: "list", data: [{ id: "mock", object: "model" }] }))
