@@ -192,11 +192,11 @@ A subagent has no one watching it, so instead of asking, it is told to stop and 
 decides what comes next. To tune the counts or turn this off:
 
 ```json
-{ "stuck": { "command_failures": 4, "edit_misses": 3, "repeat": 3, "idle_steps": 15 } }
+{ "experimental": { "stuck": { "command_failures": 4, "edit_misses": 3, "repeat": 3, "idle_steps": 15 } } }
 ```
 
 ```json
-{ "stuck": { "enabled": false } }
+{ "experimental": { "stuck": { "enabled": false } } }
 ```
 
 ## Measuring

@@ -5,6 +5,7 @@ import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
+import { ConfigStuck } from "./stuck.js"
 
 export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   portable_shell_scanner: Schema.Boolean.pipe(optional).annotate({
@@ -57,6 +58,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       description:
         "Settings for the generate_image tool, which is offered while a connected provider has an image model.",
     }),
+  // shiftcode: loop detection and the Claude Code handoff offer. On by default; `enabled: false` turns it off.
+  stuck: ConfigStuck.Info.pipe(optional).annotate({
+    description: "Notice when the model is going in circles, nudge it, then offer a Claude Code handoff",
+  }),
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",
   }),

@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
+import type { Document } from "@opencode/schema/config"
 import { Config } from "../../config.js"
 import { Form } from "../../form.js"
 import { ClaudeCodeTool } from "../../tool/plugin/claude-code.js"
@@ -423,7 +424,9 @@ const layer = Layer.effect(
      * model to call claude_code, which still asks for the user's approval before it runs.
      */
     const checkStuck = Effect.fn("SessionRunner.checkStuck")(function* (loaded: SessionContext.Loaded) {
-      const settings = Config.latest(yield* config.entries(), "stuck")
+      const settings = (yield* config.entries()).findLast(
+        (entry): entry is Document => entry.type === "document" && entry.info.experimental?.stuck !== undefined,
+      )?.info.experimental?.stuck
       if (settings?.enabled === false) return "run" as const
       const verdict = SessionStuck.detect(loaded.messages, {
         repeat: settings?.repeat ?? SessionStuck.DEFAULTS.repeat,

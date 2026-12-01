@@ -852,6 +852,14 @@ describe("ConfigNormalize", () => {
     ])
   })
 
+  test("reads stuck detection settings under experimental", () => {
+    const stuck = { enabled: false, repeat: 4, edit_misses: 2, command_failures: 5, idle_steps: 20 }
+    const result = normalized({ experimental: { stuck } })
+    expect(result.diagnostics).toEqual([])
+    expect(decoded({ experimental: { stuck } }).experimental?.stuck).toMatchObject(stuck)
+    expect(normalized({ experimental: { stuck: { repeat: 0 } } }).diagnostics).not.toEqual([])
+  })
+
   test("preserves explicit false, zero, empty list, and empty map presence", () => {
     const result = normalized({
       snapshot: false,

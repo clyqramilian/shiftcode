@@ -2700,13 +2700,6 @@ export type ConfigEntry =
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
         }
-        stuck?: {
-          enabled?: boolean
-          repeat?: number
-          edit_misses?: number
-          command_failures?: number
-          idle_steps?: number
-        }
         skills?: Array<string>
         commands?: {
           [x: string]: {
@@ -2800,6 +2793,13 @@ export type ConfigEntry =
           video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
+          stuck?: {
+            enabled?: boolean
+            repeat?: number
+            edit_misses?: number
+            command_failures?: number
+            idle_steps?: number
+          }
           subagent_depth?: number
           location_idle_timeout?: string | false
           policies?: Array<{
