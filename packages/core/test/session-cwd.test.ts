@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect, Fiber, Layer } from "effect"
@@ -159,6 +160,7 @@ const toolPlugins = makeLocationNode({
     ),
   ),
   deps: [
+    App.node,
     Agent.node,
     Bus.node,
     Config.node,

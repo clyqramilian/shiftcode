@@ -36,6 +36,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
+import { App } from "./app.js"
 import { Config } from "./config.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
@@ -684,6 +685,7 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
+      const app = yield* App.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -898,9 +900,9 @@ const layer = () =>
         )
         yield* annotate(info)
         const capture = yield* Effect.gen(function* () {
-          const limits = Config.latest(yield* config.entries(), "tool_output")
-          const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
-          const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
+          const limits = ToolOutput.limits(app, Config.latest(yield* config.entries(), "tool_output"))
+          const maxLines = limits.maxLines
+          const maxBytes = limits.maxBytes
           const command = yield* require(info.id)
           const size = yield* sizeOf(command)
           const start = Math.max(0, size - maxBytes)
@@ -1267,6 +1269,7 @@ export const node = makeLocationNode({
   service: Service,
   layer: layer(),
   deps: [
+    App.node,
     Bus.node,
     Location.node,
     Global.node,

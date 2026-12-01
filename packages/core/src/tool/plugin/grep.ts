@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import path from "path"
+import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
@@ -86,6 +87,7 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
+    const app = yield* App.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -141,7 +143,7 @@ export const Plugin = {
                   }),
                 ),
                 truncated: result.truncated,
-                maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
+                maxBytes: ToolOutput.limits(app, Config.latest(yield* config.entries(), "tool_output")).maxBytes,
               }
             }).pipe(
               Effect.map((result) => {

@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
@@ -27,6 +28,7 @@ const searchToolsNode = makeLocationNode({
   name: "test/search-target-environment-plugins",
   layer: Layer.effectDiscard(Effect.all([registerToolPlugin(GlobTool.Plugin), registerToolPlugin(GrepTool.Plugin)])),
   deps: [
+    App.node,
     Config.node,
     Environment.node,
     FileAccess.node,
