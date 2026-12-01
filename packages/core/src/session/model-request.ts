@@ -31,6 +31,7 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import type { LLMEvent } from "@opencode/ai/effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -38,6 +39,7 @@ import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
+import { ToolProfile } from "../tool/profile.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionModelTransport } from "./model-transport.js"
@@ -76,6 +78,8 @@ export interface Prepared<Event = SessionRequest> {
   readonly executeTool: (
     input: Parameters<Tool.Snapshot["execute"]>[0],
   ) => Effect.Effect<Tool.NormalizedResult, ExecuteError>
+  /** shiftcode: maps the model's tool events back to opencode's names when a tool profile renamed them. */
+  readonly fromModel?: (event: LLMEvent) => LLMEvent
 }
 
 export interface Input {
@@ -117,7 +121,10 @@ export const baseTranscript = (input: {
       SystemPart.make(
         input.agent.system
           ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
+          : SessionSystemPrompt.make(
+              input.tools.definitions.map((tool) => tool.name),
+              (tool) => ToolProfile.name(input.tools.profile, tool),
+            ),
       ),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
@@ -317,6 +324,13 @@ export const layer = Layer.effect(
       const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
       const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
       const affinity = SessionAffinity.get(session)
+      // Strip the stored metadata hooks could read, so it never reaches the provider.
+      const messages = shaped.messages.map((message) => {
+        const { metadata, ...rest } = message
+        return metadata === undefined ? message : Message.make(rest)
+      })
+      const profile = input.tools?.profile
+      const advertised = Array.from(hooked, ([name, t]) => ({ ...t, name }))
       const base = ai.request({
         model: model.model,
         headers: {
@@ -334,18 +348,14 @@ export const layer = Layer.effect(
         promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
         messages: boundImages(
           unsupportedParts(
-            shaped.messages.map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
+            profile ? ToolProfile.messages(profile, messages) : messages,
             model.capabilities,
             model.model.provider,
           ),
         ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
+        tools: profile ? ToolProfile.definitions(profile, advertised) : advertised,
         toolChoice: input.toolChoice,
         ...generation,
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
@@ -430,6 +440,7 @@ export const layer = Layer.effect(
         event: shaped,
         request,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
+        ...(profile ? { fromModel: ToolProfile.fromModel(profile) } : {}),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot

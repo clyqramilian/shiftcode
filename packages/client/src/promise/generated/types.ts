@@ -2793,6 +2793,7 @@ export type ConfigEntry =
           video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
+          tool_profile?: "opencode" | "qwen"
           subagent_depth?: number
           location_idle_timeout?: string | false
           policies?: Array<{

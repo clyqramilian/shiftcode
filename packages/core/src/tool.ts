@@ -21,6 +21,7 @@ import { PluginHooks } from "./plugin/hooks.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
+import type { ToolProfile } from "./tool/profile.js"
 import {
   defaultCodeMode,
   definition,
@@ -110,6 +111,8 @@ export interface NormalizedResult extends Tool.Result {
 
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
+  /** shiftcode: the shape the model sees these tools in; see `experimental.tool_profile`. */
+  readonly profile?: ToolProfile.Profile
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID

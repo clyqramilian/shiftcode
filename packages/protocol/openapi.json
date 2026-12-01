@@ -19204,6 +19204,10 @@
                   }
                 ]
               },
+              "tool_profile": {
+                "type": "string",
+                "enum": ["opencode", "qwen"]
+              },
               "subagent_depth": {
                 "type": "integer",
                 "minimum": 0,
