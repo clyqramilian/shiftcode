@@ -379,6 +379,8 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD,
       tokens: TokenUsage.Info,
+      // shiftcode: prefill and generation timings from local servers.
+      timings: TokenUsage.Timings.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },

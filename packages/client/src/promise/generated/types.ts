@@ -123,6 +123,14 @@ export type SessionStructuredError = {
   retryAfterMs?: number
 }
 
+export type TokenUsageTimings = {
+  promptTokens: number
+  promptMs: number
+  cachedTokens?: number
+  generatedTokens: number
+  generationMs: number
+}
+
 export type SessionInterruptResponse = { interrupted: boolean }
 
 export type FormID = string
@@ -1562,6 +1570,7 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost: MoneyUSD
     tokens: TokenUsageInfo
+    timings?: TokenUsageTimings
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -2956,6 +2965,7 @@ export type SessionMessageAssistant = {
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
+  timings?: TokenUsageTimings
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
 }
