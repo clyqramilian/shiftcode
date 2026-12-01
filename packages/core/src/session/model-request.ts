@@ -34,7 +34,9 @@ import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
 import type { LLMEvent } from "@opencode/ai/effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { AISDK } from "../aisdk.js"
 import { App } from "../app.js"
+import { Egress } from "../egress.js"
 import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -279,6 +281,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const egress = yield* Egress.Service
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -385,6 +388,20 @@ export const layer = Layer.effect(
         // Overlaid on the body after the protocol renders it, so the messages and tools are what they'd be without it.
         ...(constraint ? { http: { body: constraint } } : {}),
       }
+      // shiftcode: record where the request goes, unless a hook already supplied the title or summary.
+      if (!("result" in shaped) || shaped.result === undefined)
+        yield* egress.record({
+          sessionID: session.id,
+          // AI SDK routes carry a placeholder; the real URL stays in the SDK's settings, so count them as external.
+          ...(route.endpoint.baseURL && route.endpoint.baseURL !== AISDK.PLACEHOLDER_BASE_URL
+            ? { destination: route.endpoint.baseURL }
+            : { destination: model.ref.providerID, scope: "external" as const }),
+          purpose: kind === "primary" ? "model" : kind,
+          detail: `${model.ref.providerID}/${model.ref.id}`,
+          tokens: input.inputTokens
+            ? input.inputTokens.measured + input.inputTokens.estimated
+            : Egress.estimateTokens([shaped.system, shaped.messages]),
+        })
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
         (yield* hooks.has("session", "http.response", model.ref.providerID))
@@ -490,5 +507,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Egress.node],
 })

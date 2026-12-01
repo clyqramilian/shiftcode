@@ -407,6 +407,54 @@ decides what comes next. To tune the counts or turn this off:
 { "experimental": { "stuck": { "enabled": false } } }
 ```
 
+### What leaves the machine
+
+shiftcode keeps a ledger of every request that carries a session's content somewhere other than this machine.
+Once anything has, a count appears under the prompt (`↑ 3 external`, or `↑ 1 LAN` when only the local network
+was reached). Click it, type `/egress`, or pick "Show what left this machine" from the command palette to see
+each request: time, purpose, host, model or tool, and approximate tokens. A subagent's requests are listed under
+its parent session.
+
+| Purpose | What is sent | Recorded host |
+|---|---|---|
+| model, compaction, title, generate | The request to the model: system prompt, conversation, tool results | The provider's base URL |
+| webfetch | The URL, query string included | The URL's host |
+| web search | The search query | The search provider's endpoint |
+| Claude Code | The task, and the files Claude Code reads | `api.anthropic.com`, or `ANTHROPIC_BASE_URL` |
+| MCP tool | The tool's arguments | A remote MCP server's URL |
+
+The ledger holds metadata only, never the content. Requests to `localhost`, `127.0.0.1` and `::1` are not
+listed. Private addresses (`192.168.*`, `10.*`, `172.16–31.*`, Tailscale's `100.64–127.*`, IPv6 unique-local and link-local,
+`*.local`, `*.lan`, single-label names like `studio`) count as the local network and are listed apart from
+external hosts. It lives in shiftcode's database (`~/.local/share/shiftcode`), and
+`GET /api/experimental/egress/session/<sessionID>` returns it as JSON. Deleting a session deletes its entries.
+
+It cannot see traffic that does not go through shiftcode itself: a local (stdio) MCP server or a shell command
+can reach the network on its own, Code Mode's `fetch` and voice input are not recorded, and a provider loaded
+through an AI SDK package that shiftcode has no native route for is listed under its provider name as external,
+since its real address is not known.
+
+**Compaction stays local by default.** Release builds summarize with the session's own model. If you opt in to a
+cloud model (`"agents": { "compaction": { "model": "opencode/free" } }`), the whole conversation goes to that
+provider and is listed here (see [Compaction summaries](#compaction-summaries)).
+
+To keep a session's tools from reaching the network, deny them in your config:
+
+```json
+{
+  "permissions": [
+    { "action": "webfetch", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" },
+    { "action": "claude_code", "resource": "*", "effect": "deny" }
+  ]
+}
+```
+
+Other requests to shiftcode's own services carry no session content: the model catalog from models.opencode.ai
+(`OPENCODE_DISABLE_MODELS_FETCH=1` turns it off), npm for plugins and AI SDK packages, and a ripgrep download
+when none is installed. Self-update is disabled, and there is no product telemetry or session sharing; OpenTelemetry export runs only when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
 ## Measuring
 
 `script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each

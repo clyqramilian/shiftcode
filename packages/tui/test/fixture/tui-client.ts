@@ -180,6 +180,8 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/api/experimental/migration/v1") return json({ status: "completed" })
     // The prompt footer reads the routed session's goal from the goal plugin's RPC; no fixture sets one.
     if (url.pathname === "/api/rpc/opencode.goal/get") return json({ output: null })
+    // shiftcode: the prompt footer reads the egress ledger of a session with model replies; no fixture records one.
+    if (/^\/api\/experimental\/egress\/session\/[^/]+$/.test(url.pathname)) return json({ data: [] })
     throw new Error(`unexpected request: ${url.pathname}`)
   }
   fetch.preconnect = () => {}

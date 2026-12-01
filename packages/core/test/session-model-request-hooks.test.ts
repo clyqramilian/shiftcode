@@ -5,6 +5,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import { Egress } from "@opencode/core/egress"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
@@ -110,6 +111,73 @@ describe("SessionModelRequest HTTP hooks", () => {
           { hook: "response", kind, agent: Agent.ID.make("build") },
         ]),
       )
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  // shiftcode: the egress ledger.
+  it.effect("records each request kind's destination, and nothing for a local model or a hook-supplied title", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const egress = yield* Egress.Service
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepareAll = (id: string) =>
+        Effect.forEach(
+          KINDS,
+          (kind) =>
+            requests[kind]({
+              session: { ...session, id: Session.ID.make(id) },
+              agent: Agent.ID.make("build"),
+              model,
+              system: [],
+              messages: [],
+            }) as Effect.Effect<unknown>,
+          { discard: true },
+        )
+
+      yield* prepareAll("ses_egress_cloud")
+      expect(
+        (yield* egress.list(Session.ID.make("ses_egress_cloud"))).map((entry) => [
+          entry.purpose,
+          entry.host,
+          entry.scope,
+          entry.detail,
+        ]),
+      ).toEqual(
+        ["model", "compaction", "title", "generate"].map((purpose) => [
+          purpose,
+          "api.openai.com",
+          "external",
+          `${model.ref.providerID}/${model.ref.id}`,
+        ]),
+      )
+
+      // A hook can move the request; the ledger records where it actually goes.
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          event.baseURL = "http://127.0.0.1:8080/v1"
+        }),
+      )
+      yield* prepareAll("ses_egress_local")
+      expect(yield* egress.list(Session.ID.make("ses_egress_local"))).toEqual([])
+
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          event.baseURL = "https://gateway.example.com/v1"
+        }),
+      )
+      yield* hooks.register("session", "title", (event) =>
+        Effect.sync(() => {
+          event.result = "Named by a plugin"
+        }),
+      )
+      yield* requests.title({
+        session: { ...session, id: Session.ID.make("ses_egress_named") },
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      expect(yield* egress.list(Session.ID.make("ses_egress_named"))).toEqual([])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 

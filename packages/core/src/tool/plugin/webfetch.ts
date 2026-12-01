@@ -5,6 +5,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Duration, Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Parser } from "htmlparser2"
+import { Egress } from "../../egress.js"
 import { Mime } from "../../mime.js"
 import { Permission } from "../../permission.js"
 import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../html-markdown.js"
@@ -126,6 +127,7 @@ export const Plugin = {
   effect: Effect.fn("WebFetchTool.Plugin")(function* (ctx: Context) {
     const http = yield* HttpClient.HttpClient
     const permission = yield* Permission.Service
+    const egress = yield* Egress.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -152,6 +154,9 @@ export const Plugin = {
                 metadata: input,
                 ...Permission.invocation(context),
               })
+
+              // shiftcode: the URL, query included, is what leaves the machine.
+              yield* egress.record({ sessionID: context.sessionID, destination: url, purpose: "webfetch" })
 
               const { body, contentType } = yield* Effect.gen(function* () {
                 const check = (next: string) =>

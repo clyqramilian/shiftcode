@@ -405,6 +405,18 @@ export type SpaceCursor = string
 
 export type SpaceEpoch = string
 
+export type EgressScope = "external" | "lan"
+
+export type EgressPurpose =
+  | "model"
+  | "compaction"
+  | "title"
+  | "generate"
+  | "webfetch"
+  | "websearch"
+  | "claude_code"
+  | "mcp"
+
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
 export type VcsBranch = { current?: string; default?: string }
@@ -1093,6 +1105,16 @@ export type MachineInvite = {
 export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
+
+export type EgressEntry = {
+  time: number
+  sessionID: SessionID
+  host: string
+  scope: EgressScope
+  purpose: EgressPurpose
+  detail?: string
+  tokens?: number
+}
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
@@ -5157,6 +5179,10 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalEgressListInput = { readonly sessionID: string }
+
+export type ExperimentalEgressListOutput = { data: Array<EgressEntry> }["data"]
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

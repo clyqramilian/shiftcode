@@ -61,6 +61,7 @@ import { Machines } from "../machine/machines.js"
 import { ModelsDev } from "../models-dev.js"
 import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
+import { Egress } from "../egress.js"
 import { Permission } from "../permission.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
@@ -175,6 +176,8 @@ const nodes = [
   Mcp.node,
   Npm.node,
   Permission.node,
+  // shiftcode: tools record what they send off the machine.
+  Egress.node,
   Form.node,
   Reference.node,
   WebSearch.node,
