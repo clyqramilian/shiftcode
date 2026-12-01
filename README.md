@@ -195,20 +195,36 @@ turns them off.
 
 ### Prompt warm-up
 
-A new session's first request reads the whole system prompt and tool list, about 3,900 tokens, before the
-first output token: 28 seconds on the M6 MacBook. When the interface opens on a new session (not with
-`--continue` or `--session`), release builds send that prefix while you type: one request built exactly like
-the first one, with the same system prompt, tools and options, plus a placeholder message, capped at one
-output token. Its output is discarded, and it creates no session, messages, title or usage. MoEShift keeps a
-checkpoint just before the latest user message, so the first real request should then read only your message.
+On a local model the slow part of a request is reading the prompt. Release builds send the server the prompt of
+your next request ahead of time, so it is already read when you send. Each warm-up is one request built
+exactly like the real one, with the same system prompt, tools, history and options, capped at one output
+token. Its output is discarded, and it records no session, message, title or usage.
 
-It is sent only when the selected model's server is on this machine (`127.0.0.1`, `localhost`, `[::1]`), at
-most once per start, never while a session request runs, and after a server started by `autostart` answers.
-Once sent it is never cancelled. The trade-off: it holds MoEShift's single slot for one prompt read (a
-message you send meanwhile waits for it), and it replaces the conversation MoEShift had cached, so continuing
-an older session afterwards reads that session again. The gain is inferred from MoEShift's code, not yet
-measured; `script/shiftcode/cache-probe.mjs` (see [Measuring](#measuring)) shows it on your machine as "first
-request after warm-up". To turn it off, in `~/.config/shiftcode/cli.json`:
+- **New session.** When the interface opens on a new session (not with `--continue` or `--session`), it sends
+  the system prompt and tools, about 3,900 tokens (28 seconds on the M6 MacBook), with a placeholder message.
+  This happens once per start, after a server started by `autostart` answers.
+- **Existing session.** When a session is shown and idle (you open it, or its agent finishes), it sends the
+  history with a placeholder message. A new user message changes how Qwen-family templates render the earlier
+  turn's reasoning, so without this the next request can read the whole conversation again (see
+  [Measuring](#measuring)).
+- **While you type.** After a 0.8-second pause, once your draft has grown by 200 characters and at most every
+  3 seconds, it sends the history with the draft as the message. The real request reuses everything up to
+  where your message differs from the draft.
+
+MoEShift keeps a checkpoint just before the latest user message, so the real request reads only what is new
+after it. On a hybrid model such as Qwen 3.8 Flash Next, a draft is reused only once it is longer than about
+one batch (512 tokens by default), as with a long paste. Shorter drafts gain only the history.
+
+A warm-up is sent only when the model's server is on this machine (`127.0.0.1`, `localhost`, `[::1]`). At most
+one runs at a time, never while a session request runs. It is skipped when the composer's agent or model
+differs from the session's, when instructions such as `AGENTS.md` changed since the last step, or when the next
+step would compact first. A session starting to run aborts a running warm-up. llama.cpp keeps the part of the
+prompt it has read, and notices the abort within about a second, after finishing the batch it is reading.
+
+The trade-off: a warm-up replaces the conversation MoEShift had cached, so switching to an older session reads
+that session again. The gain is inferred from llama.cpp's code, not yet measured. `script/shiftcode/cache-probe.mjs`
+(see [Measuring](#measuring)) shows the new-session case on your machine as "first request after warm-up".
+To turn warm-ups off, in `~/.config/shiftcode/cli.json`:
 
 ```json
 { "warmup": false }
