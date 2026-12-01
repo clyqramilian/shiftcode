@@ -1,6 +1,5 @@
 export * as SessionRunnerLLM from "./llm.js"
 
-import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -19,7 +18,6 @@ import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
-import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
@@ -38,7 +36,6 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
-import { MAX_STEPS_PROMPT } from "./max-steps.js"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -261,39 +258,22 @@ const layer = Layer.effect(
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
-        const transcript = SessionModelRequest.baseTranscript({
-          agent: loaded.agent.info,
-          model: loaded.model,
-          tools: loaded.tools,
-          initial: loaded.initial,
-          messages: loaded.messages,
-        })
-        const prepared = yield* context.request
-          .primary({
-            session: loaded.session,
-            agent: loaded.agent.id,
-            model: loaded.model,
-            tools: loaded.tools,
-            system: transcript.system,
-            messages: stepLimitReached
-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
-              : transcript.messages,
-            // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
-            webSocket: "session",
-            inputTokens: estimate,
-          })
-          .pipe(
-            // The hook event holds every message from before images are bounded, screenshots included, and is a separate
-            // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
-            // so they keep only what they use.
-            Effect.map((prepared) => ({
-              request: prepared.request,
-              options: prepared.options,
-              retry: prepared.retry,
-              executeTool: prepared.executeTool,
-            })),
-          )
+        // shiftcode: built where the warm-up of an existing Session builds it, so the warm-up's prefix matches.
+        const prepared = yield* SessionContext.primaryRequest(context.request, loaded, {
+          estimate,
+          stepLimitReached,
+          webSocket: "session",
+        }).pipe(
+          // The hook event holds every message from before images are bounded, screenshots included, and is a separate
+          // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
+          // so they keep only what they use.
+          Effect.map((prepared) => ({
+            request: prepared.request,
+            options: prepared.options,
+            retry: prepared.retry,
+            executeTool: prepared.executeTool,
+          })),
+        )
         const activeCwd = yield* cwd.current(sessionID)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&

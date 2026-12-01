@@ -126,11 +126,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.warmup",
         Effect.fn(function* (ctx) {
           return {
-            data: yield* session.warmup({
-              location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
-              agent: ctx.payload.agent,
-              model: ctx.payload.model,
-            }),
+            data: yield* session
+              .warmup({
+                location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
+                agent: ctx.payload.agent,
+                model: ctx.payload.model,
+                sessionID: ctx.payload.sessionID,
+                draft: ctx.payload.draft,
+              })
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
           }
         }),
       )

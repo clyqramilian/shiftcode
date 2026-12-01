@@ -265,7 +265,17 @@ export interface Interface {
     readonly location: Location.Ref
     readonly agent?: Agent.ID
     readonly model?: Model.Ref
-  }) => Effect.Effect<{ readonly started: boolean }>
+    /**
+     * Warms this stored Session's next request instead: its history, then `draft` as the new user message. The
+     * agent and model are the Session's own, and `location`, `agent` and `model` are ignored.
+     */
+    readonly sessionID?: SessionSchema.ID
+    readonly draft?: string
+  }) => Effect.Effect<
+    // `remote`: the model is not served from this machine, so later warm-ups of this Session will not start either.
+    { readonly started: boolean; readonly reason?: "busy" | "remote" },
+    NotFoundError
+  >
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
@@ -311,6 +321,12 @@ const layer = Layer.effect(
     // shiftcode: prompt warm-ups in flight; at most one runs at a time.
     const warmups = yield* FiberSet.make<SessionWarmup.Outcome>()
     const idle = execution.active.pipe(Effect.map((active) => active.size === 0))
+    // shiftcode: a Session starting to run needs the model server's one slot, so the warm-up stops: its HTTP request
+    // is aborted. The server keeps the part of the prompt it has read, which the step's request starts with.
+    yield* bus.subscribe(SessionEvent.Execution.Started).pipe(
+      Stream.runForEach(() => FiberSet.clear(warmups)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
@@ -564,7 +580,27 @@ const layer = Layer.effect(
       wait: (sessionID) => sessions.forSession(sessionID).wait(),
       active: execution.active,
       warmup: Effect.fn("Session.warmup")(function* (input) {
-        if ((yield* FiberSet.size(warmups)) > 0 || !(yield* idle)) return { started: false }
+        if (input.sessionID !== undefined) {
+          const stored = yield* result.get(input.sessionID)
+          const local = yield* SessionWarmup.servedLocally(stored).pipe(
+            instances.provide(stored),
+            Effect.orElseSucceed(() => false),
+          )
+          if (!local) return { started: false, reason: "remote" as const }
+          if ((yield* FiberSet.size(warmups)) > 0 || !(yield* idle)) return { started: false, reason: "busy" as const }
+          yield* FiberSet.run(
+            warmups,
+            SessionWarmup.run({ session: stored, idle, next: { draft: input.draft ?? "" } }).pipe(
+              Effect.provideService(Instance.Service, instances),
+              Effect.provideService(Database.Service, database),
+              Effect.provideService(LLMClient.Service, llm),
+              Effect.tap((outcome) => Effect.logInfo("prompt warm-up", { ...outcome, sessionID: stored.id })),
+              Effect.tapCause((cause) => Effect.logWarning("prompt warm-up failed", { cause })),
+            ),
+          )
+          return { started: true }
+        }
+        if ((yield* FiberSet.size(warmups)) > 0 || !(yield* idle)) return { started: false, reason: "busy" as const }
         const location = LocationServiceMap.canonical(input.location)
         const project = yield* projects.resolve(location.directory)
         const now = yield* DateTime.now
@@ -580,7 +616,7 @@ const layer = Layer.effect(
           subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
           time: { created: now, updated: now },
         })
-        // Detached from the caller: a prompt read that is cancelled is lost, so the warm-up is never aborted once sent.
+        // Detached from the caller, so a closed route request does not abort it; only a Session starting to run does.
         yield* FiberSet.run(
           warmups,
           SessionWarmup.run({ session, idle }).pipe(

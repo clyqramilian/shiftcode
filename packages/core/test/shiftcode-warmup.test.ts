@@ -136,6 +136,108 @@ describe("prompt warm-up", () => {
     }),
   )
 
+  // An existing Session: its next request, with the user's draft as the new message.
+  const existing = Effect.gen(function* () {
+    const llm = yield* TestLLM.Test
+    const sessions = yield* Session.Service
+    const location = yield* project
+    const session = yield* sessions.create({ location, agent: Agent.ID.make("build"), model: ref("local") })
+    // History with a tool call and its result, as in a coding session.
+    yield* llm.push(
+      TestLLM.toolCall("call-read", "read", { filePath: path.join(location.directory, "AGENTS.md") }),
+      TestLLM.text("It says to use tabs.", "text-read"),
+    )
+    yield* sessions.prompt({ sessionID: session.id, text: "Read AGENTS.md and tell me what it says" })
+    yield* sessions.wait(session.id)
+    return { llm, sessions, location, session }
+  })
+  const messages = (value: Record<string, unknown>) => value.messages as Array<{ role: string; content: unknown }>
+  const withoutCap = (value: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(value).filter(([key]) => !["max_tokens", "max_completion_tokens"].includes(key)))
+
+  it.live("sends an existing session's next request with the draft as its message", () =>
+    Effect.gen(function* () {
+      const { llm, sessions, location, session } = yield* existing
+      const draft = "Now fix the failing test in a.test.ts"
+
+      expect(yield* sessions.warmup({ location, sessionID: session.id, draft })).toEqual({ started: true })
+      yield* llm.wait(3)
+      yield* sessions
+        .warmup({ location, sessionID: session.id, draft })
+        .pipe(Effect.repeat({ until: (result) => result.started, schedule: Schedule.spaced("20 millis") }))
+      yield* llm.wait(4)
+      yield* sessions.prompt({ sessionID: session.id, text: draft })
+      yield* sessions.wait(session.id)
+
+      const requests = yield* llm.requests()
+      const warmup = yield* body(requests[2]!)
+      const next = yield* body(requests[4]!)
+      expect(JSON.stringify(next)).toContain("call-read")
+      // The whole request, byte for byte, apart from the output cap: history, then the draft as the message.
+      expect(JSON.stringify(withoutCap(warmup))).toBe(JSON.stringify(withoutCap(next)))
+      expect(messages(warmup).length).toBeGreaterThan(2)
+      expect(warmup.max_tokens ?? warmup.max_completion_tokens).toBe(1)
+      // Nothing was recorded for the warm-up.
+      expect((yield* sessions.messages({ sessionID: session.id })).filter((m) => m.type === "user")).toHaveLength(2)
+    }),
+  )
+
+  it.live("warms an idle session's history with a placeholder message when there is no draft", () =>
+    Effect.gen(function* () {
+      const { llm, sessions, location, session } = yield* existing
+
+      expect(yield* sessions.warmup({ location, sessionID: session.id })).toEqual({ started: true })
+      yield* llm.wait(3)
+      yield* sessions
+        .warmup({ location, sessionID: session.id, draft: "x" })
+        .pipe(Effect.repeat({ until: (result) => result.started, schedule: Schedule.spaced("20 millis") }))
+      yield* llm.wait(4)
+      yield* sessions.prompt({ sessionID: session.id, text: "Next" })
+      yield* sessions.wait(session.id)
+
+      const requests = yield* llm.requests()
+      const warmup = messages(yield* body(requests[2]!))
+      const next = messages(yield* body(requests[4]!))
+      expect(JSON.stringify(warmup.slice(0, -1))).toBe(JSON.stringify(next.slice(0, -1)))
+      expect(warmup.at(-1)).toEqual({ role: "user", content: SessionWarmup.PROMPT })
+    }),
+  )
+
+  it.live("answers at once that an existing session's remote model is not warmed", () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLM.Test
+      const sessions = yield* Session.Service
+      const location = yield* project
+      const session = yield* sessions.create({ location, agent: Agent.ID.make("build"), model: ref("remote") })
+
+      expect(yield* sessions.warmup({ location, sessionID: session.id, draft: "draft" })).toEqual({
+        started: false,
+        reason: "remote",
+      })
+      expect(yield* llm.requests()).toHaveLength(0)
+    }),
+  )
+
+  it.live("aborts a running warm-up when a session starts, and runs one at a time", () =>
+    Effect.gen(function* () {
+      const { llm, sessions, location, session } = yield* existing
+      // The server never finishes this warm-up on its own.
+      yield* llm.push(TestLLM.hangAfter())
+
+      expect(yield* sessions.warmup({ location, sessionID: session.id, draft: "first" })).toEqual({ started: true })
+      yield* llm.wait(3)
+      expect(yield* sessions.warmup({ location, sessionID: session.id, draft: "second" })).toEqual({
+        started: false,
+        reason: "busy",
+      })
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Go" })
+      yield* sessions.wait(session.id)
+      // The hanging warm-up was aborted when the session started, so a new one can start.
+      expect(yield* sessions.warmup({ location, sessionID: session.id, draft: "after" })).toEqual({ started: true })
+    }),
+  )
+
   it.effect("treats only loopback hosts as local", () =>
     Effect.sync(() => {
       expect(SessionWarmup.isLoopback("http://127.0.0.1:8080/v1")).toBe(true)

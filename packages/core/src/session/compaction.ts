@@ -83,6 +83,8 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  /** shiftcode: whether the next step's automatic compaction would run, so a warm-up can skip that step. */
+  readonly due: (context: SessionContext.Loaded, estimate?: Estimate) => boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -1016,6 +1018,10 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      due: (context, estimate) => {
+        const settings = state.get()
+        return settings.auto && due(context, calculateCeiling(context.model.limit, settings.buffer), estimate)
+      },
     })
   }),
 )

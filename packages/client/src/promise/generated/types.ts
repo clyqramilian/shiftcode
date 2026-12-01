@@ -154,7 +154,7 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
-export type SessionWarmupResponse = { data: { started: boolean } }
+export type SessionWarmupResponse = { data: { started: boolean; reason?: "busy" | "remote" | undefined } }
 
 export type InstructionEntryKey = string
 
@@ -4122,6 +4122,8 @@ export type ExperimentalSessionWarmupInput = {
   readonly location?: { readonly directory: string } | null | undefined
   readonly agent?: string | null | undefined
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly sessionID?: string | null | undefined
+  readonly draft?: string | null | undefined
 }
 
 export type ExperimentalSessionWarmupOutput = SessionWarmupResponse["data"]
