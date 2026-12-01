@@ -59,7 +59,8 @@ export function legacy(messages: readonly Message[]) {
   return !messages.some((message) => message.type === "idle")
 }
 
-function turnSteps(messages: readonly Message[], message: Message, options: Options) {
+/** The assistant steps of the turn that `message` ends. */
+export function turnSteps<M extends Message>(messages: readonly M[], message: M, options: Options = {}) {
   const index = options.index ?? messages.findIndex((item) => item.id === message.id)
   const end = index === -1 ? messages.length : index + 1
   const start = inputIndex(messages, end, options.legacy ?? legacy(messages))

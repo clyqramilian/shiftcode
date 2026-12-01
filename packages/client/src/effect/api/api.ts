@@ -1042,6 +1042,15 @@ export type ExperimentalSessionLogOutput =
               readonly reasoning: number
               readonly cache: { readonly read: number; readonly write: number }
             }
+            readonly timings?:
+              | {
+                  readonly promptTokens: number
+                  readonly promptMs: number
+                  readonly cachedTokens?: number | undefined
+                  readonly generatedTokens: number
+                  readonly generationMs: number
+                }
+              | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
           }

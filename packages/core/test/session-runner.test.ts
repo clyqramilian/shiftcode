@@ -4335,6 +4335,27 @@ describe("SessionRunnerLLM", () => {
     expect(systemTexts(s.requests.at(-1)!)).not.toContain("Changed context")
   })
 
+  // shiftcode: llama.cpp's prefill and generation timings reach the assistant message; cloud steps have none.
+  scenario("projects server timings onto the assistant message", function* (s) {
+    const timings = { promptTokens: 300, promptMs: 2500, cachedTokens: 3700, generatedTokens: 20, generationMs: 1000 }
+    yield* s.admit("Local")
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "stop" }, usage: { inputTokens: 4000, outputTokens: 20, timings } },
+        LLMEvent.textStart({ id: "text-local" }),
+        LLMEvent.textDelta({ id: "text-local", text: "Hi" }),
+        LLMEvent.textEnd({ id: "text-local" }),
+      ),
+    )
+    yield* s.resume
+    yield* s.admit("Cloud")
+    yield* s.llm.push(TestLLM.text("Hello", "text-cloud"))
+    yield* s.resume
+
+    const assistants = (yield* s.context).filter((message) => message.type === "assistant")
+    expect(assistants.map((message) => message.timings)).toEqual([timings, undefined])
+  })
+
   scenario("projects reasoning and tool events without executing or continuing tools", function* (s) {
     yield* s.admit("Use tools")
 

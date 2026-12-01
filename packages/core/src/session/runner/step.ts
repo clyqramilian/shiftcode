@@ -317,6 +317,8 @@ export const make = Effect.gen(function* () {
               rawFinish: record.finish.rawFinish,
               native: record.finish.native,
               ...usage,
+              // shiftcode: llama.cpp's own prefill and generation timings, when the server reports them.
+              timings: record.finish.usage?.timings,
               snapshot,
               files,
             })

@@ -15,6 +15,7 @@ import {
   UnknownProviderError,
   Usage,
   type FinishReasonDetails,
+  type ServerTimings,
   type AssistantMessage,
   type CacheHint,
   type LLMRequest,
@@ -338,10 +339,23 @@ const OpenAIChatError = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 
+// shiftcode: llama.cpp adds its own prefill and generation timings to the final chunk, beside `usage`.
+const LlamaCppTimings = Schema.StructWithRest(
+  Schema.Struct({
+    prompt_n: optionalNull(Schema.Number),
+    prompt_ms: optionalNull(Schema.Number),
+    cache_n: optionalNull(Schema.Number),
+    predicted_n: optionalNull(Schema.Number),
+    predicted_ms: optionalNull(Schema.Number),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
 export const OpenAIChatEvent = Schema.StructWithRest(
   Schema.Struct({
     choices: optionalNull(Schema.Array(OpenAIChatChoice)),
     usage: optionalNull(OpenAIChatUsage),
+    timings: optionalNull(LlamaCppTimings),
     error: optionalNull(OpenAIChatError),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
@@ -1017,6 +1031,31 @@ const mapUsage = (
   })
 }
 
+// shiftcode: `prompt_n` counts only the prompt tokens llama.cpp processed, not those it reused from its cache. Newer
+// builds report the reused ones as `cache_n` (and `cached_tokens`); older ones imply them as `prompt_tokens - prompt_n`.
+const mapTimings = (
+  timings: OpenAIChatEvent["timings"],
+  usage: OpenAIChatEvent["usage"],
+): ServerTimings | undefined => {
+  if (
+    timings?.prompt_n == null ||
+    timings.prompt_ms == null ||
+    timings.predicted_n == null ||
+    timings.predicted_ms == null
+  )
+    return undefined
+  return {
+    promptTokens: timings.prompt_n,
+    promptMs: timings.prompt_ms,
+    cachedTokens:
+      timings.cache_n ??
+      usage?.prompt_tokens_details?.cached_tokens ??
+      (usage?.prompt_tokens == null ? undefined : Math.max(0, usage.prompt_tokens - timings.prompt_n)),
+    generatedTokens: timings.predicted_n,
+    generationMs: timings.predicted_ms,
+  }
+}
+
 const toolIndexByID = (
   tools: ParserState["tools"],
   pendingTools: ParserState["pendingTools"],
@@ -1156,10 +1195,13 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
-    const usage =
+    const reported =
       mapUsage(event.usage, state.providerMetadataKey, event) ??
       mapUsage(choice?.usage, state.providerMetadataKey, event) ??
       state.usage
+    // shiftcode: keep llama.cpp's timings on the usage whichever chunk carries them.
+    const timings = mapTimings(event.timings, event.usage ?? choice?.usage) ?? state.usage?.timings
+    const usage = timings ? new Usage({ ...reported, timings }) : reported
     const rawFinishReason = choice?.finish_reason
     const finishReason = rawFinishReason
       ? {

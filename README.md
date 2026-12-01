@@ -360,6 +360,41 @@ only for assistant messages after the latest user message, so a new user message
 and force a full read; the probe shows whether it does on the model you run. A run takes a few minutes and
 replaces the conversation MoEShift has cached.
 
+### Prefill and cache hits in the interface
+
+When the server reports llama.cpp `timings` (MoEShift and llama.cpp do), shiftcode shows what each turn cost in
+prompt processing. Cloud APIs report no timings, so nothing extra appears for them.
+
+After each turn, beside the agent, model and duration:
+
+```
+Build · Qwen 3.8 Flash Next · 41.2s · 3.1K new · 92% cached · 14.0s prefill · 18 tok/s
+```
+
+- **new**: prompt tokens the server processed for the turn, summed over its steps (every tool call adds a step and a
+  request).
+- **cached**: the share of the turn's prompt the server reused from its cache instead of processing again.
+- **prefill**: the time it spent processing the new tokens, which is the wait before output starts.
+- **tok/s**: generation speed as the server measured it.
+
+Below 100 columns only the cache share and prefill time remain, and below 60 neither does. The prompt footer shows the
+session's total prefill time; the sidebar adds its cache share and the tokens processed.
+
+**Reading a cache miss.** Each request repeats the previous one and adds what is new: your message, the model's last
+answer, tool output. While the cache holds, **new** stays about that size and a turn's prefill takes seconds. A miss
+shows as **new** close to the whole context (the sidebar's token count) and a prefill time of tens of seconds or
+minutes on a turn that added little. A turn's later steps reuse what its first step just processed, so a turn with a
+miss can still show around 50% cached: read **new** and **prefill**, not only the percentage. Usual causes:
+
+- Another request used the server's slot in between: a second session or a subagent on the same server, or a title or
+  summary written by the session's model.
+- Something early in the prompt changed: the tool list (an MCP server connected) or the system prompt. Compaction does
+  this on purpose: the summary replaces the history, so the next turn reads it fresh.
+- The server restarted or reloaded the model.
+
+A large **new** count with a high cache share is not a miss: a long file read or command output is new prompt that has
+to be processed once.
+
 ## Benchmark
 
 ### Eval suite
