@@ -7,12 +7,14 @@ import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
+import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environment/environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { EditConstraint } from "../edit-constraint.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -62,6 +64,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
+    const editFiles = yield* EditConstraint.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     // Title generation starts once input is visible and must not delay model execution.
@@ -268,6 +271,11 @@ const layer = Layer.effect(
           initial: loaded.initial,
           messages: loaded.messages,
         })
+        const activeCwd = yield* cwd.current(sessionID)
+        // shiftcode: read again for every step and retry, so they match the disk the edit tool compares against.
+        const edit = yield* editFiles(loaded.model.ref, transcript.messages).pipe(
+          Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd),
+        )
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -282,6 +290,7 @@ const layer = Layer.effect(
             toolChoice: stepLimitReached ? "none" : undefined,
             webSocket: "session",
             inputTokens: estimate,
+            ...(edit ? { editFiles: edit } : {}),
           })
           .pipe(
             // The hook event holds every message from before images are bounded, screenshots included, and is a separate
@@ -294,7 +303,6 @@ const layer = Layer.effect(
               executeTool: prepared.executeTool,
             })),
           )
-        const activeCwd = yield* cwd.current(sessionID)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
@@ -464,6 +472,7 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Environment.node,
+    FileAccess.node,
     Flag.node,
     LocationLifecycle.node,
     Environments.node,
