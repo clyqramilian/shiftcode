@@ -379,6 +379,51 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("puts the reminder in the compaction request too, so it extends the step before it", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const summarize = (request: LLMRequest) => JSON.stringify(request.messages.at(-1)).includes("summar")
+      yield* serve((request) =>
+        summarize(request)
+          ? TestLLM.text("## Objective\n- Make CI green", "summary")
+          : isReview(request)
+            ? TestLLM.text('{"verdict":"paused","reason":"Stop here."}', "review")
+            : TestLLM.text("On it.", "work"),
+      )
+      yield* sessions.prompt({ sessionID: session.id, text: "Look at the failing CI job" })
+      yield* sessions.wait(session.id)
+      const active = {
+        id: "goal-before-compaction",
+        objective: "Make CI green",
+        status: "active" as const,
+        rounds: 2,
+        maxRounds: 50,
+        boot: "an-earlier-process",
+        updatedAt: 0,
+      }
+      yield* setGoal(session.id, active)
+      const before = (yield* llm.requests()).length
+      yield* sessions.prompt({ sessionID: session.id, text: "Carry on" })
+      yield* sessions.wait(session.id)
+      // The reviewer paused it once the turn went idle; it is still active when a compaction is due mid-turn.
+      yield* setGoal(session.id, active)
+      yield* sessions.compact({ sessionID: session.id })
+      yield* sessions.wait(session.id)
+
+      const sent = (yield* llm.requests()).slice(before).filter((request) => !isReview(request))
+      const step = sent.find((request) => !summarize(request))!
+      const summary = sent.find(summarize)!
+      const shape = (request: LLMRequest) =>
+        request.messages.map((message) => JSON.stringify([message.role, message.content]))
+      expect(shape(step).filter((message) => message.includes("Keep working toward it."))).toHaveLength(1)
+      expect(summary.system).toEqual(step.system)
+      expect(summary.tools).toEqual(step.tools)
+      expect(shape(summary).slice(0, step.messages.length)).toEqual(shape(step))
+    }),
+  )
+
   it.live("compacts and asks again when the reviewer's request is too large", () =>
     Effect.gen(function* () {
       const session = yield* project()

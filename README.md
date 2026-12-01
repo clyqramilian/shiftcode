@@ -4,7 +4,8 @@ shiftcode is a fork of [opencode](https://github.com/anomalyco/opencode) v2.4.3 
 by [MoEShift](https://github.com/davide-troiani/moeshift). It keeps opencode's terminal interface, tools,
 sessions and configuration format, and sends the model a much smaller request, the way
 [pi](https://github.com/earendil-works/pi) does. It also keeps side jobs, such as naming sessions and
-writing compaction summaries, off the local model's single inference slot.
+writing background summaries, off the local model's single inference slot, and keeps your conversation on
+your machine.
 
 On a local model, prompt processing is the expensive part: Qwen 3.8 Flash Next reads new prompt tokens at
 roughly 30–200 tokens per second. opencode's first request carries about 41,000 characters of system prompt
@@ -99,7 +100,7 @@ start.
 | Subagents | On | Off: on a single-slot server the child takes the slot from the parent, so they add no parallelism |
 | Skills list | Every skill found in `.opencode`, `.claude` and `.agents` folders | Off: it can add over 15,000 characters |
 | Session titles | A request to the session's model before the first answer | A separate title model if one is configured, otherwise the first line of your first message |
-| Compaction summaries | The session's model, also in the background ahead of time | A free OpenCode model whose window holds the session, with the session's model as fallback |
+| Compaction summaries | The session's model, also in the background ahead of time | The session's model, as the session's own request plus one message so the prompt cache covers it; never in the background |
 | Tool output | Up to 2,000 lines or 50 KB per result (~14,000 tokens); shell keeps the last part | Up to 300 lines or 12 KB (~3,500 tokens); read pages at that size, shell keeps the first quarter and the end |
 | Self-update | From opencode.ai | Disabled |
 
@@ -193,18 +194,27 @@ Keys that are not opencode options go into the request body as they are:
 
 ### Compaction summaries
 
-Release builds summarize with the first preferred free OpenCode model that is available and whose context
-window is at least the session model's. **The summary request contains the whole conversation, including
-file contents and command output, and goes to OpenCode's free tier.** To keep it on your machine, name the
-compaction model:
-
-```json
-{ "agents": { "compaction": { "model": "moeshift/qwen-3.8-flash-next-rco-gsq-iq3-xxs" } } }
-```
+The session's own model writes the summary, so the conversation, file contents and command output included,
+stays on your machine. The summary request is the session's current request, with the same system prompt,
+tool definitions and messages, plus one message asking for the summary. The server's prompt cache already
+holds all of that, so only the summary itself takes time, not a re-read of the whole conversation. After
+compaction the system prompt and tools stay the same, so the new conversation reuses their cache from its
+first turn.
 
 Background summaries (written ahead of time, before compaction is due) run only when a separate model writes
-them, so they never compete with the session for a local server. `"compaction": { "background": false }`
-turns them off.
+them, so they never compete with the session for a local server's single slot. `"compaction": { "background":
+false }` turns them off.
+
+Another model named in `agents.compaction.model` writes summaries instead. It reads the whole conversation
+from the start, without the session's prompt cache; if it fails, the session's model writes the summary.
+
+To use a free OpenCode model instead, the first preferred one that is available and whose context window is
+at least the session model's, opt in with `opencode/free`. **The summary request then contains the whole
+conversation, including file contents and command output, and goes to OpenCode's free tier.**
+
+```json
+{ "agents": { "compaction": { "model": "opencode/free" } } }
+```
 
 ### Prompt warm-up
 
