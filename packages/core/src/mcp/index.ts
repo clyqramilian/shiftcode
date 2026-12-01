@@ -31,6 +31,7 @@ import { FetchHttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
 import { Credential } from "../credential.js"
+import { Egress } from "../egress.js"
 import { Bus } from "../bus.js"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
@@ -516,6 +517,7 @@ export const layer = (options?: Options) =>
       const forms = yield* Form.Service
       const integration = yield* Integration.Service
       const credentials = yield* Credential.Service
+      const egress = yield* Egress.Service
       const fetch = yield* FetchHttpClient.Fetch
       const pool = yield* McpPool.Service
       const root = yield* Effect.scope
@@ -1256,6 +1258,16 @@ export const layer = (options?: Options) =>
               tool: input.name,
               message: unavailable(server, offline(target.entry.phase)),
             })
+          // shiftcode: a remote server receives the tool arguments. A local (stdio) server's own traffic is not seen here.
+          const remote = remoteTarget(target.entry)
+          if (remote && input.sessionID)
+            yield* egress.record({
+              sessionID: input.sessionID,
+              destination: remote.url.href,
+              purpose: "mcp",
+              detail: `${server}/${input.name}`,
+              tokens: Egress.estimateTokens(input.args ?? {}),
+            })
           return yield* target.entry.connection.recovering(target.client, call).pipe(failed("server"))
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
@@ -1414,6 +1426,7 @@ export function configured(options?: Options) {
       Form.node,
       Integration.node,
       Credential.node,
+      Egress.node,
       Flag.node,
       httpFetch,
       McpPool.node,

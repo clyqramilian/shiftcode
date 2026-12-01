@@ -8,6 +8,7 @@ import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
+import { Egress } from "@opencode/core/egress"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -140,6 +141,7 @@ export const makePluginTestLayer = (
       Integration.node,
       Job.node,
       KV.node,
+      Egress.node,
       Mcp.node,
       SessionInbox.node,
       Session.node,

@@ -6,6 +6,7 @@ import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Permission } from "@opencode/core/permission"
+import { Egress } from "@opencode/core/egress"
 import { KV } from "@opencode/core/kv"
 import { Form } from "@opencode/core/form"
 import { WebSearch } from "@opencode/core/websearch"
@@ -31,7 +32,7 @@ const webSearchToolNode = makeLocationNode({
       })
     }),
   ),
-  deps: [Tool.node, Permission.node, WebSearch.node, Form.node, Config.node, Flag.node],
+  deps: [Tool.node, Permission.node, WebSearch.node, Form.node, Config.node, Flag.node, Egress.node],
 })
 
 const sessionID = Session.ID.make("ses_websearch_test")

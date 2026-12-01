@@ -6,9 +6,15 @@ import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
+import { Egress } from "../../egress.js"
 import { Permission } from "../../permission.js"
 import { WebSearch } from "../../websearch.js"
 import { WebSearchMcp } from "../../plugin/websearch/mcp.js"
+import { WebSearchExa } from "../../plugin/websearch/exa.js"
+import { WebSearchFirecrawl } from "../../plugin/websearch/firecrawl.js"
+import { WebSearchParallel } from "../../plugin/websearch/parallel.js"
+import { WebSearchTavily } from "../../plugin/websearch/tavily.js"
+import { WebSearchTinyFish } from "../../plugin/websearch/tinyfish.js"
 
 export const name = "websearch"
 export const NO_RESULTS = "No search results found. Please try a different query."
@@ -17,6 +23,15 @@ const httpErrors = new Map([
   [429, "Web search rate limited (HTTP 429)"],
   [401, "Web search authentication failed (HTTP 401)"],
 ])
+
+// shiftcode: where the built-in providers send the query, for the egress ledger.
+const endpoints: Record<string, string> = {
+  exa: WebSearchExa.endpoint,
+  firecrawl: WebSearchFirecrawl.endpoint,
+  parallel: WebSearchParallel.endpoint,
+  tavily: WebSearchTavily.endpoint,
+  tinyfish: WebSearchTinyFish.endpoint,
+}
 
 export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
 
@@ -41,6 +56,7 @@ export const Plugin = {
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
     const flags = yield* Flag.Service
+    const egress = yield* Egress.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -65,7 +81,20 @@ export const Plugin = {
                   { ...input, providerID },
                   {
                     sessionID: context.sessionID,
-                    onProvider: (provider) => context.progress({ provider: provider.id }),
+                    onProvider: (provider) =>
+                      Effect.gen(function* () {
+                        // Other providers are plugins with no known address; a search service is never local.
+                        yield* egress.record({
+                          sessionID: context.sessionID,
+                          purpose: "websearch",
+                          detail: provider.name,
+                          tokens: Egress.estimateTokens(input.query),
+                          ...(endpoints[provider.id]
+                            ? { destination: endpoints[provider.id] }
+                            : { destination: provider.id, scope: "external" as const }),
+                        })
+                        yield* context.progress({ provider: provider.id })
+                      }),
                   },
                 )
               const result = yield* search().pipe(

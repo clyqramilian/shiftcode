@@ -7,6 +7,7 @@ import path from "node:path"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { Egress } from "../../egress.js"
 import { Permission } from "../../permission.js"
 
 export const name = "claude_code"
@@ -85,6 +86,7 @@ export const Plugin = {
   id: "shiftcode.tool.claude-code",
   effect: Effect.fn("ClaudeCodeTool.Plugin")(function* (ctx: Context) {
     const permission = yield* Permission.Service
+    const egress = yield* Egress.Service
     // Per shiftcode session: the Claude Code sessions it started, and the processes still running.
     const sessions = new Map<string, Map<string, Record>>()
     const running = new Map<string, ChildProcess>()
@@ -194,6 +196,14 @@ export const Plugin = {
                 resources: [directory],
                 metadata: input,
                 ...Permission.invocation(context),
+              })
+              // shiftcode: Claude Code sends the task, and any files it reads, to Anthropic or ANTHROPIC_BASE_URL.
+              yield* egress.record({
+                sessionID: context.sessionID,
+                destination: process.env.ANTHROPIC_BASE_URL || "api.anthropic.com",
+                purpose: "claude_code",
+                detail: "task, plus the files Claude Code reads",
+                tokens: Egress.estimateTokens(input.prompt),
               })
               const output = yield* run(input, context.sessionID, directory)
               return { output, content: output }

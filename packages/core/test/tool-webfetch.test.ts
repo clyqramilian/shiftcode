@@ -7,6 +7,7 @@ import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
+import { Egress } from "@opencode/core/egress"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
@@ -19,7 +20,7 @@ import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNod
 const webFetchToolNode = makeLocationNode({
   name: "test/webfetch-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(WebFetchTool.Plugin)),
-  deps: [Tool.node, Config.node, Flag.node, Permission.node, LayerNodePlatform.httpClient],
+  deps: [Tool.node, Config.node, Flag.node, Permission.node, LayerNodePlatform.httpClient, Egress.node],
 })
 
 const sessionID = Session.ID.make("ses_webfetch_test")
@@ -55,7 +56,7 @@ const permission = permissionLayer({
     ),
 })
 const toolLayer = (replacements: LayerNode.Replacements = []) =>
-  AppNodeBuilder.build(LayerNode.group([Tool.node, webFetchToolNode]), [
+  AppNodeBuilder.build(LayerNode.group([Tool.node, Egress.node, webFetchToolNode]), [
     ...toolNodeReplacements(permission),
     ...replacements,
   ])
@@ -457,6 +458,11 @@ describe("WebFetchTool registration", () => {
         },
       ])
       expect(requests[0]?.headers).not.toHaveProperty("sec-fetch-mode")
+      // shiftcode: the egress ledger lists the host.
+      const egress = yield* Egress.Service
+      expect((yield* egress.list(sessionID)).map((entry) => [entry.host, entry.purpose])).toEqual([
+        ["example.com", "webfetch"],
+      ])
     }),
   )
 
