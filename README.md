@@ -100,6 +100,7 @@ start.
 | Skills list | Every skill found in `.opencode`, `.claude` and `.agents` folders | Off: it can add over 15,000 characters |
 | Session titles | A request to the session's model before the first answer | A separate title model if one is configured, otherwise the first line of your first message |
 | Compaction summaries | The session's model, also in the background ahead of time | A free OpenCode model whose window holds the session, with the session's model as fallback |
+| Tool output | Up to 2,000 lines or 50 KB per result (~14,000 tokens); shell keeps the last part | Up to 300 lines or 12 KB (~3,500 tokens); read pages at that size, shell keeps the first quarter and the end |
 | Self-update | From opencode.ai | Disabled |
 
 Core is the smallest request: only read, edit, write, shell, grep and glob (~3,900 chars), no Code Mode, and
@@ -123,6 +124,18 @@ same tool list:
     { "action": "subagent", "resource": "*", "effect": "allow" }
   ]
 }
+```
+
+### Tool output limits
+
+Every result the model receives is prompt the local server has to read, so release builds cap each one at 300
+lines or 12 KB, about 35 seconds of prompt processing at 100 tokens per second. A longer file is read in pages
+(the result says which offset continues it); other cut output is saved to a file the model can read with an
+offset. Output is trimmed once, when it arrives: older results are never shortened afterwards, since changing
+them would make the server read the whole conversation after them again. To change the limits:
+
+```json
+{ "tool_output": { "max_lines": 600, "max_bytes": 24576 } }
 ```
 
 ### Session titles with a small local model

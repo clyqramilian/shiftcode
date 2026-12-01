@@ -7,6 +7,8 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
+import type { ConfigToolOutput } from "@opencode/schema/config/tool-output"
+import { App } from "./app.js"
 import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
 
@@ -14,6 +16,15 @@ export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024 // 50 KiB
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "tool-output"
+
+// shiftcode: every token of tool output is prompt the local model reads at roughly 100 tokens/s, again after each
+// cache miss, and in every compaction. Release builds cap a result at about 3,500 tokens (~35 s of prefill, about
+// 1.3% of a 262k context) instead of opencode's ~14,000 (~2.5 min). Read, shell and grep use the same limits, and
+// what is cut stays reachable: read continues at an offset, other output is saved to a file the model can read.
+// Output is trimmed only here, on arrival: clearing or shortening old tool results would change the conversation
+// prefix the local server has cached and force it to read everything after that point again.
+export const SHIFTCODE_MAX_LINES = 300
+export const SHIFTCODE_MAX_BYTES = 12 * 1024
 
 export const fileName = (timestamp?: number) => "tool_" + Identifier.create(false, timestamp)
 
@@ -23,6 +34,17 @@ type Limits = {
   maxLines: number
   maxBytes: number
 }
+
+export const defaults = (app: App.Info): Limits =>
+  App.shiftcodeDefaults(app)
+    ? { maxLines: SHIFTCODE_MAX_LINES, maxBytes: SHIFTCODE_MAX_BYTES }
+    : { maxLines: MAX_LINES, maxBytes: MAX_BYTES }
+
+/** The limits for the build, with the `tool_output` config taking precedence. */
+export const limits = (app: App.Info, configured: ConfigToolOutput.Info | undefined): Limits => ({
+  maxLines: configured?.max_lines ?? defaults(app).maxLines,
+  maxBytes: configured?.max_bytes ?? defaults(app).maxBytes,
+})
 
 export type Editor = {
   configure: (limits: Partial<Limits>) => void
@@ -68,10 +90,11 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const sweeper = yield* Cleanup
+    const app = yield* App.Service
     const directory = path.join(global.data, DIRECTORY)
     const state = State.create<Limits, Editor>({
       name: "tool-output",
-      initial: () => ({ maxLines: MAX_LINES, maxBytes: MAX_BYTES }),
+      initial: () => defaults(app),
       editor: (editor) => ({
         configure: (limits) => {
           if (limits.maxLines !== undefined) editor.maxLines = limits.maxLines
@@ -199,7 +222,7 @@ const cleanupNode = makeGlobalNode({
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Global.node, cleanupNode],
+  deps: [FSUtil.node, Global.node, App.node, cleanupNode],
 })
 
 /** How many lines `text` has, not counting an empty one after a final line break. Counts without splitting. */

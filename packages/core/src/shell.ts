@@ -36,6 +36,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
+import { App } from "./app.js"
 import { Config } from "./config.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
@@ -684,6 +685,7 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
+      const app = yield* App.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -898,12 +900,16 @@ const layer = () =>
         )
         yield* annotate(info)
         const capture = yield* Effect.gen(function* () {
-          const limits = Config.latest(yield* config.entries(), "tool_output")
-          const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
-          const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
+          const limits = ToolOutput.limits(app, Config.latest(yield* config.entries(), "tool_output"))
+          const maxLines = limits.maxLines
+          const maxBytes = limits.maxBytes
           const command = yield* require(info.id)
           const size = yield* sizeOf(command)
-          const start = Math.max(0, size - maxBytes)
+          // shiftcode: release builds keep the start of long output too, where compilers and scripts usually report
+          // the first error, giving it a quarter of the limits. The tail keeps the rest, where test summaries are.
+          const headTail = App.shiftcodeDefaults(app)
+          const headBytes = headTail && size > maxBytes ? Math.floor(maxBytes / 4) : 0
+          const start = Math.max(0, size - (maxBytes - headBytes))
           // Read the byte before the window too, to tell whether the window starts on a line boundary.
           const before = Math.max(0, start - 1)
           const window = yield* readRange(info.file, before, size - before)
@@ -941,8 +947,25 @@ const layer = () =>
             }
           }
           if (start > 0 || lines.length > maxLines) {
+            const head = !headTail
+              ? []
+              : start === 0
+                ? lines.slice(0, Math.floor(maxLines / 4))
+                : headLines(yield* readRange(info.file, 0, headBytes), Math.floor(maxLines / 4))
             // A window that starts mid-line drops that partial line so the line numbers stay exact.
-            const kept = lines.slice(-Math.min(maxLines, lines.length - (partial ? 1 : 0)))
+            const kept = lines.slice(
+              -Math.min(maxLines - head.length, lines.length - (partial ? 1 : 0) - (start === 0 ? head.length : 0)),
+            )
+            if (head.length > 0)
+              return {
+                output: `${head.join("\n")}\n\n[${
+                  total === undefined
+                    ? "lines omitted"
+                    : `lines ${head.length + 1}-${total - kept.length} of ${total} omitted`
+                }; ${suffix.slice(0, -1)}. Rerun with a narrower command, or read that file with offset]\n\n${kept.join("\n")}${stoppedEarly}`,
+                truncated: true,
+                ...killed,
+              }
             return {
               output:
                 total === undefined
@@ -1263,10 +1286,17 @@ function formatSize(bytes: number) {
   return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`
 }
 
+/** Up to `count` complete lines from the start of `bytes`. A line cut off by the end of `bytes` is left out. */
+function headLines(bytes: Uint8Array, count: number) {
+  const end = bytes.lastIndexOf(10)
+  return end < 0 ? [] : new TextDecoder().decode(bytes.subarray(0, end)).split("\n").slice(0, count)
+}
+
 export const node = makeLocationNode({
   service: Service,
   layer: layer(),
   deps: [
+    App.node,
     Bus.node,
     Location.node,
     Global.node,

@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { Clock, Effect } from "effect"
 import { TestClock } from "effect/testing"
+import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { ToolOutput } from "@opencode/core/tool-output"
@@ -15,10 +16,12 @@ import { it } from "./lib/effect"
 const withStore = <A, E, R>(
   body: (output: ToolOutput.Interface, fs: FSUtil.Interface, root: string) => Effect.Effect<A, E, R>,
   limits?: { maxLines?: number; maxBytes?: number },
+  channel?: string,
 ) =>
   withTempDir((tmp) => {
     const layer = AppNodeBuilder.build(LayerNode.group([ToolOutput.node, FSUtil.node]), [
       Global.node.replace(Global.layerWith({ data: tmp.path })),
+      App.node.replace(App.configured({ channel })),
     ])
     return Effect.gen(function* () {
       const output = yield* ToolOutput.Service
@@ -380,4 +383,60 @@ describe("ToolOutput", () => {
       }),
     ),
   )
+
+  describe("shiftcode", () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n")
+
+    it.live("keeps opencode's limits outside release builds", () =>
+      withStore((output) =>
+        Effect.gen(function* () {
+          expect(ToolOutput.defaults(App.make())).toEqual({
+            maxLines: ToolOutput.MAX_LINES,
+            maxBytes: ToolOutput.MAX_BYTES,
+          })
+          const result = yield* output.truncate({ content: [{ type: "text", text: lines(1_000) }] })
+          expect(result.metadata).toEqual({ truncated: false })
+        }),
+      ),
+    )
+
+    it.live("caps a result at the release limits and saves the rest", () =>
+      withStore(
+        (output, fs) =>
+          Effect.gen(function* () {
+            const result = yield* output.truncate({ content: [{ type: "text", text: lines(1_000) }] })
+            const outputPath = result.metadata?.outputPath
+            if (typeof outputPath !== "string") throw new Error("Expected the full output to be saved")
+            expect(yield* fs.readFileString(outputPath)).toBe(lines(1_000))
+            expect(result.content).toEqual([
+              { type: "text", text: lines(ToolOutput.SHIFTCODE_MAX_LINES) },
+              { type: "text", text: `[showing lines 1-300 of 1000; full output saved to ${outputPath}]` },
+            ])
+          }),
+        undefined,
+        "shiftcode",
+      ),
+    )
+
+    it.live("lets tool_output config raise the release limits", () =>
+      withStore(
+        (output) =>
+          Effect.gen(function* () {
+            const result = yield* output.truncate({ content: [{ type: "text", text: lines(1_000) }] })
+            expect(result.metadata).toEqual({ truncated: false })
+          }),
+        { maxLines: 2_000, maxBytes: 50 * 1024 },
+        "shiftcode",
+      ),
+    )
+
+    it.live("resolves limits from the build and config", () =>
+      Effect.sync(() => {
+        const release = App.make({ channel: "shiftcode" })
+        expect(ToolOutput.limits(release, undefined)).toEqual({ maxLines: 300, maxBytes: 12 * 1024 })
+        expect(ToolOutput.limits(release, { max_lines: 50 })).toEqual({ maxLines: 50, maxBytes: 12 * 1024 })
+        expect(ToolOutput.limits(App.make(), { max_bytes: 1_000 })).toEqual({ maxLines: 2_000, maxBytes: 1_000 })
+      }),
+    )
+  })
 })

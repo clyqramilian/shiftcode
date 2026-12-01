@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import fs from "fs/promises"
 import { realpathSync, watch } from "node:fs"
 import os from "os"
@@ -186,6 +187,14 @@ const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements).pipe(L
 const shellLayer = AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)])
 const it = testEffect(shellLayer.pipe(Layer.provideMerge(noFlagOverrides)))
 const codeModeIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+// A shiftcode release build.
+const shiftcodeIt = testEffect(
+  AppNodeBuilder.build(nodes, [
+    ...replacements,
+    PluginSupervisor.node.replace(shellPluginSupervisor),
+    App.node.replace(App.configured({ channel: "shiftcode" })),
+  ]).pipe(Layer.provideMerge(noFlagOverrides)),
+)
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
   AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
@@ -1764,6 +1773,69 @@ describe("ShellTool", () => {
           Effect.sync(() => {
             expect(text).toStartWith(`7xxx`)
             expect(text).toContain(`${lines[9]}\n\n[showing lines 7-10 of 10; full output saved to `)
+          }),
+        ),
+      )
+    }),
+  )
+
+  const numbered = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}`)
+  const catLines = (tmp: string, count: number, callID: string) =>
+    Effect.gen(function* () {
+      const file = path.join(tmp, `${callID}.txt`)
+      yield* Effect.promise(() => Bun.write(file, numbered(count).join("\n") + "\n"))
+      const settled = yield* withSession(tmp, (registry) =>
+        executeTool(registry, call({ command: catCommand(file) }, callID)),
+      )
+      const content = settled.content?.[0]
+      if (!content || content.type !== "text") throw new Error("Expected text content")
+      return { text: content.text.replaceAll("\r\n", "\n"), metadata: settled.metadata }
+    })
+
+  it.live("keeps 400 lines whole outside release builds", () =>
+    withTempDir((tmp) => {
+      reset()
+      return catLines(tmp.path, 400, "call-dev-lines").pipe(
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result.metadata).toMatchObject({ exit: 0, truncated: false })
+            expect(result.text).toBe(numbered(400).join("\n") + "\n")
+          }),
+        ),
+      )
+    }),
+  )
+
+  shiftcodeIt.live("keeps the head and tail of output over the release line limit", () =>
+    withTempDir((tmp) => {
+      reset()
+      return catLines(tmp.path, 400, "call-release-lines").pipe(
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result.metadata).toMatchObject({ exit: 0, truncated: true })
+            const [head, marker, tail] = result.text.split("\n\n")
+            expect(head).toBe(numbered(75).join("\n"))
+            expect(marker).toStartWith("[lines 76-175 of 400 omitted; full output saved to ")
+            expect(marker).toEndWith(". Rerun with a narrower command, or read that file with offset]")
+            expect(tail).toBe(numbered(400).slice(175).join("\n"))
+          }),
+        ),
+      )
+    }),
+  )
+
+  shiftcodeIt.live("keeps the head and tail of output over the release byte limit", () =>
+    withTempDir((tmp) => {
+      reset()
+      return catLines(tmp.path, 10_000, "call-release-bytes").pipe(
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result.metadata).toMatchObject({ exit: 0, truncated: true })
+            const [head, marker, tail] = result.text.split("\n\n")
+            expect(head).toBe(numbered(75).join("\n"))
+            expect(marker).toStartWith("[lines 76-9775 of 10000 omitted; full output saved to ")
+            expect(tail).toBe(numbered(10_000).slice(9_775).join("\n"))
+            expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(ToolOutput.SHIFTCODE_MAX_BYTES + 512)
           }),
         ),
       )
