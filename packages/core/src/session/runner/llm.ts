@@ -11,12 +11,14 @@ import { ClaudeCodeTool } from "../../tool/plugin/claude-code.js"
 import { SessionStuck } from "../stuck.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
+import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environment/environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { EditConstraint } from "../edit-constraint.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -73,6 +75,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
+    const editFiles = yield* EditConstraint.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     const config = yield* Config.Service
@@ -278,11 +281,24 @@ const layer = Layer.effect(
         if (stuck === "reload") continue
         if (stuck !== "run") return stuck.continues
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+        const activeCwd = yield* cwd.current(sessionID)
+        // shiftcode: read again for every step and retry, so they match the disk the edit tool compares against.
+        const edit = yield* editFiles(
+          loaded.model.ref,
+          SessionModelRequest.baseTranscript({
+            agent: loaded.agent.info,
+            model: loaded.model,
+            tools: loaded.tools,
+            initial: loaded.initial,
+            messages: loaded.messages,
+          }).messages,
+        ).pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         // shiftcode: built where the warm-up of an existing Session builds it, so the warm-up's prefix matches.
         const prepared = yield* SessionContext.primaryRequest(context.request, loaded, {
           estimate,
           stepLimitReached,
           webSocket: "session",
+          editFiles: edit,
         }).pipe(
           // The hook event holds every message from before images are bounded, screenshots included, and is a separate
           // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
@@ -295,7 +311,6 @@ const layer = Layer.effect(
             fromModel: prepared.fromModel,
           })),
         )
-        const activeCwd = yield* cwd.current(sessionID)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
@@ -554,6 +569,7 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Environment.node,
+    FileAccess.node,
     Flag.node,
     LocationLifecycle.node,
     Environments.node,

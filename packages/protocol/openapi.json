@@ -1265,6 +1265,92 @@
         "summary": "Get session statistics"
       }
     },
+    "/api/experimental/session/warmup": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.warmup",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SessionWarmupResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionWarmupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Send, in the background, the system prompt and tools the first request of a new session with this location, agent and model would start with, plus a placeholder message and one output token, so a local server has that prefix cached. Sent only when the model's server is on a loopback address. Nothing is stored. Experimental: may change without compatibility guarantees.",
+        "summary": "Warm up a new session's prompt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "location": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Location.PublicRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Where the next session will be created. Defaults to the server's working directory."
+                  },
+                  "agent": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Agent.ID"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Model.Ref"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/session/import": {
       "post": {
         "tags": ["session"],
@@ -10582,6 +10668,7 @@
                     "session.step.started",
                     "session.step.first-token",
                     "session.step.streamed",
+                    "session.step.progress",
                     "session.step.ended",
                     "session.step.failed",
                     "session.text.started",
@@ -10695,6 +10782,7 @@
                           "session.step.started",
                           "session.step.first-token",
                           "session.step.streamed",
+                          "session.step.progress",
                           "session.step.ended",
                           "session.step.failed",
                           "session.text.started",
@@ -19119,6 +19207,9 @@
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
+                "type": "boolean"
+              },
+              "edit_constraint": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -27681,6 +27772,24 @@
         "required": ["info", "messages"],
         "additionalProperties": false
       },
+      "SessionWarmupResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "started": {
+                "type": "boolean",
+                "description": "False when a session request or another warm-up is already running."
+              }
+            },
+            "required": ["started"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      },
       "SessionsCursor": {
         "type": "string",
         "description": "Opaque pagination cursor returned as cursor.previous or cursor.next in the previous response."
@@ -28424,6 +28533,9 @@
           },
           {
             "$ref": "#/components/schemas/session.step.streamed"
+          },
+          {
+            "$ref": "#/components/schemas/session.step.progress"
           },
           {
             "$ref": "#/components/schemas/session.step.ended"
@@ -32636,6 +32748,62 @@
           }
         },
         "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.step.progress": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.step.progress"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "assistantMessageID": {
+                "$ref": "#/components/schemas/Session.Message.ID"
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cache": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "processed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "time": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["sessionID", "assistantMessageID", "total", "cache", "processed", "time"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
       "session.step.started": {

@@ -35,6 +35,7 @@ import { modelTools } from "../tool/model-policy.js"
 import { ToolProfile } from "../tool/profile.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
+import { EditConstraint } from "./edit-constraint.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -105,6 +106,7 @@ export const primaryRequest = (
     readonly estimate: NonNullable<SessionModelRequest.Input["inputTokens"]>
     readonly stepLimitReached?: boolean
     readonly webSocket?: "session"
+    readonly editFiles?: SessionModelRequest.Input["editFiles"]
   },
 ) => {
   const transcript = SessionModelRequest.baseTranscript({
@@ -127,6 +129,7 @@ export const primaryRequest = (
     toolChoice: options.stepLimitReached ? "none" : undefined,
     webSocket: options.webSocket,
     inputTokens: options.estimate,
+    ...(options.editFiles ? { editFiles: options.editFiles } : {}),
   })
 }
 
@@ -220,13 +223,14 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents] = yield* Effect.all(
+      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents, editConstraint] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
           flags.enabled("full_codemode"),
           flags.enabled("opencode_api"),
           flags.enabled("codemode_agents"),
+          flags.enabled("edit_constraint"),
         ],
         { concurrency: "unbounded" },
       )
@@ -243,6 +247,7 @@ const layer = Layer.effect(
           model: policyModel,
           websearch: hasWebSearch,
           fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
+          editConstraint: editConstraint && policyModel?.providerID === EditConstraint.providerID,
         }),
       })
       const profile = ToolProfile.get(Config.latest(yield* config.entries(), "experimental")?.tool_profile)

@@ -38,10 +38,12 @@ import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { EditTool } from "../tool/plugin/edit.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { ToolProfile } from "../tool/profile.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { EditConstraint } from "./edit-constraint.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -94,6 +96,8 @@ export interface Input {
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
   readonly inputTokens?: { readonly measured: number; readonly estimated: number }
+  /** shiftcode: files for MoEShift's edit substring constraint, by absolute path; see EditConstraint. */
+  readonly editFiles?: Readonly<Record<string, string>>
 }
 
 /** The default output limit: the catalog limit, fitted to the room the prompt leaves in the context window. */
@@ -367,6 +371,9 @@ export const layer = Layer.effect(
         baseURL,
         headers: { ...base.headers },
       })
+      // shiftcode: requests list tools in the order `hooked` does, so the same index finds edit as the model sees it.
+      const edit = Array.from(hooked.values()).findIndex((t) => t.name === EditTool.name)
+      const constraint = EditConstraint.body(input.editFiles, Array.from(hooked.values())[edit], base.tools[edit])
       const route =
         modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
           ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
@@ -375,6 +382,8 @@ export const layer = Layer.effect(
         ...base,
         model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
         headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        // Overlaid on the body after the protocol renders it, so the messages and tools are what they'd be without it.
+        ...(constraint ? { http: { body: constraint } } : {}),
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
