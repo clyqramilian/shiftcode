@@ -23,7 +23,14 @@ const insertSession = (id: Session.ID, parent?: Session.ID) =>
       .pipe(Effect.orDie)
     yield* db
       .insert(SessionTable)
-      .values({ id, parent_id: parent, project_id: Project.ID.global, slug: id, directory: "/project", version: "test" })
+      .values({
+        id,
+        parent_id: parent,
+        project_id: Project.ID.global,
+        slug: id,
+        directory: "/project",
+        version: "test",
+      })
       .run()
       .pipe(Effect.orDie)
   })
