@@ -6722,6 +6722,43 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
+  // shiftcode: a model repeating the same call is nudged with a note at the end of its history, then the user is asked.
+  for (const choice of ["continue", "steer"] as const) {
+    scenario(`nudges a model going in circles, then asks the user (${choice})`, function* (s) {
+      const forms = yield* Form.Service
+      const created = yield* Queue.unbounded<Form.Info>()
+      yield* s.bus.subscribe(Form.Event.Created).pipe(
+        Stream.runForEach((event) => Queue.offer(created, event.data.form)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const call = (id: string) => TestLLM.toolCall(id, "echo", { text: "same" })
+      yield* s.llm.push(call("c1"), call("c2"), call("c3"), call("c4"), call("c5"), TestLLM.text("Done", "done"))
+
+      const run = yield* s.runPrompt("Loop").pipe(Effect.forkChild)
+      const form = yield* Queue.take(created)
+      // Three identical calls nudge before the fourth step; two more after the nudge escalate before the sixth.
+      expect(s.requests).toHaveLength(5)
+      expect(s.requests[3]?.messages.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: expect.stringContaining("with the same arguments 3 times") }],
+      })
+      const field = form.fields[0]
+      // The test agent has no claude_code tool, so only stopping and continuing are offered.
+      expect(field.type === "string" ? field.options?.map((option) => option.value) : undefined).toEqual([
+        "steer",
+        "continue",
+      ])
+      yield* forms.reply({ id: form.id, answer: { choice } })
+      yield* Fiber.join(run)
+
+      expect(s.requests).toHaveLength(choice === "continue" ? 6 : 5)
+      const notes = (yield* s.context).flatMap((message) =>
+        message.type === "synthetic" ? [message.metadata?.stuck] : [],
+      )
+      expect(notes).toEqual(["nudge", choice])
+    })
+  }
+
   scenario("retries an incomplete stream cleanly from the prompt when no tool ran", function* (s) {
     const failure = incompleteStream()
     yield* s.admit("Continue partial output")

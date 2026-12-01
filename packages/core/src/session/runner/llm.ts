@@ -5,6 +5,10 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
+import { Config } from "../../config.js"
+import { Form } from "../../form.js"
+import { ClaudeCodeTool } from "../../tool/plugin/claude-code.js"
+import { SessionStuck } from "../stuck.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
@@ -43,6 +47,15 @@ import { MAX_STEPS_PROMPT } from "./max-steps.js"
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
+// shiftcode: notes for a model the user answered about after it looked stuck (see checkStuck).
+const STUCK_HANDOFF = (brief: string) =>
+  `The user chose to hand this task off to Claude Code. Call the claude_code tool now with action "run" and exactly the prompt below, then report its answer.\n\n${brief}`
+const STUCK_CONTINUE = "The user let you continue. Change your approach instead of repeating what failed."
+const STUCK_STEER = (summary: string) =>
+  `The user stopped this turn because you looked stuck (${summary}). Wait for their direction.`
+const STUCK_STOP = (summary: string) =>
+  `You are still stuck (${summary}). Stop now: without calling more tools, reply with a short report of the goal, what you tried and the current error.`
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -64,6 +77,8 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const config = yield* Config.Service
+    const forms = yield* Form.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
@@ -260,6 +275,10 @@ const layer = Layer.effect(
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
+        // shiftcode: a note about a loop joins the history first, so the step's request ends with it.
+        const stuck = yield* checkStuck(loaded)
+        if (stuck === "reload") continue
+        if (stuck !== "run") return stuck.continues
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
@@ -397,6 +416,93 @@ const layer = Layer.effect(
       }
     })
 
+    /**
+     * shiftcode: notices a model going in circles before its next step. The first time it appends a short note for the
+     * model; if the loop goes on, it asks the user whether to hand off to Claude Code, stop, or keep going. Notes are
+     * synthetic messages at the end of the history, so the cached prompt prefix stays intact. A handoff only asks the
+     * model to call claude_code, which still asks for the user's approval before it runs.
+     */
+    const checkStuck = Effect.fn("SessionRunner.checkStuck")(function* (loaded: SessionContext.Loaded) {
+      const settings = Config.latest(yield* config.entries(), "stuck")
+      if (settings?.enabled === false) return "run" as const
+      const verdict = SessionStuck.detect(loaded.messages, {
+        repeat: settings?.repeat ?? SessionStuck.DEFAULTS.repeat,
+        edit_misses: settings?.edit_misses ?? SessionStuck.DEFAULTS.edit_misses,
+        command_failures: settings?.command_failures ?? SessionStuck.DEFAULTS.command_failures,
+        idle_steps: settings?.idle_steps ?? SessionStuck.DEFAULTS.idle_steps,
+      })
+      if (!verdict) return "run" as const
+      const sessionID = loaded.session.id
+      const signal = verdict.signal
+      const note = (mark: SessionStuck.Mark, text: string, description: string) =>
+        bus.publish(SessionEvent.Synthetic, { sessionID, text, description, metadata: SessionStuck.metadata(mark) })
+      if (verdict.level === "nudge") {
+        yield* note("nudge", SessionStuck.nudge(signal), `Stuck check: ${signal.summary}`)
+        return "reload" as const
+      }
+      // A subagent has no user watching it: it stops and reports, and its parent decides what comes next.
+      if (loaded.session.parentID) {
+        yield* note("stop", STUCK_STOP(signal.summary), `Stuck: ${signal.summary}`)
+        return "reload" as const
+      }
+      const brief = SessionStuck.brief(loaded.messages, signal)
+      const handoff =
+        loaded.tools.definitions.some((tool) => tool.name === ClaudeCodeTool.name) && ClaudeCodeTool.installed()
+      const answer = yield* forms
+        .ask({
+          sessionID,
+          title: "Looks stuck",
+          metadata: { kind: "stuck" },
+          fields: [
+            {
+              key: "choice",
+              description: handoff
+                ? `Looks stuck: ${signal.summary}. Hand off to Claude Code? It would get this brief:\n\n${brief.split("\n").slice(0, 30).join("\n")}`
+                : `Looks stuck: ${signal.summary}. (Claude Code is not available to hand off to: install \`claude\` and leave the claude_code tool allowed.)`,
+              type: "string",
+              required: true,
+              custom: false,
+              options: [
+                ...(handoff
+                  ? [
+                      {
+                        value: "handoff",
+                        label: "Hand off to Claude Code",
+                        description:
+                          "The model passes the brief to claude_code; you still approve the run, which uses your Claude plan",
+                      },
+                    ]
+                  : []),
+                {
+                  value: "steer",
+                  label: "Stop and let me steer",
+                  description: "End this turn; your next message continues",
+                },
+                {
+                  value: "continue",
+                  label: "Keep going",
+                  description: "Let the model continue; it is checked again later",
+                },
+              ],
+            },
+          ],
+        })
+        .pipe(Effect.orDie)
+      // A Location shutting down cancels the form; the resumed drain asks again.
+      if (answer.status === "cancelled" && lifecycle.isClosed()) return { continues: true }
+      const choice = answer.status === "answered" ? answer.answer.choice : "steer"
+      if (choice === "handoff") {
+        yield* note("handoff", STUCK_HANDOFF(brief), "Handing off to Claude Code")
+        return "reload" as const
+      }
+      if (choice === "continue") {
+        yield* note("continue", STUCK_CONTINUE, "Stuck check: keep going")
+        return "reload" as const
+      }
+      yield* note("steer", STUCK_STEER(signal.summary), "Stopped: looked stuck")
+      return { continues: false }
+    })
+
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (
       sessionID: SessionSchema.ID,
     ) {
@@ -481,5 +587,7 @@ export const node = makeLocationNode({
     PersistentPty.node,
     ToolOutput.node,
     Database.node,
+    Config.node,
+    Form.node,
   ],
 })
