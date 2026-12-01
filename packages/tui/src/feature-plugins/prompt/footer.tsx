@@ -1,6 +1,8 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
+import { Prefill } from "../../util/prefill"
+import { Locale } from "../../util/locale"
 import { useTerminalDimensions } from "@opentui/solid"
 import { TextAttributes } from "@opentui/core"
 import { useInteractivity } from "../../context/interactivity"
@@ -39,9 +41,13 @@ export function PromptFooter(props: {
       session.revert?.messageID,
     )
     const cost = props.context.data.session.cost(props.sessionID)
+    // shiftcode: a local model's session cost is prefill time, not dollars. Only the time, so the context size still
+    // fits beside it in narrow terminals; the sidebar adds the cache share.
+    const prefill = Prefill.sum(props.context.data.session.message.list(props.sessionID))
     return [
       usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
       cost > 0 ? money.format(cost) : undefined,
+      prefill ? `${Locale.duration(Math.round(prefill.promptMs))} prefill` : undefined,
     ].filter((item): item is string => Boolean(item))
   })
   const live = createMemo(() => [scripts(), subagents(), shells()].filter((item): item is string => Boolean(item)))
