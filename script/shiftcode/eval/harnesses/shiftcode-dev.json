@@ -1,0 +1,31 @@
+{
+  "description": "shiftcode from source with Bun (--var src=<checkout>, default this one). Dev runs use the local channel, so release-only shiftcode behavior (titles, compaction model) is off; build a binary and use the shiftcode config to measure that.",
+  "cmd": [
+    "bun",
+    "run",
+    "{src}/packages/cli/src/index.ts",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "--standalone",
+    "--archived",
+    "{prompt}"
+  ],
+  "env": {
+    "BUN_OPTIONS": "--config={src}/packages/cli/bunfig.toml",
+    "OPENCODE_CONFIG_CONTENT": {
+      "model": "eval/{model}",
+      "provider": {
+        "eval": {
+          "npm": "@ai-sdk/openai-compatible",
+          "name": "eval",
+          "options": { "baseURL": "{baseURL}" },
+          "models": { "{model}": { "name": "{model}", "limit": { "context": "{context}", "output": "{output}" } } }
+        }
+      }
+    }
+  },
+  "vars": { "src": "{repo}", "model": "qwen-3.8-flash-next-rco-gsq-iq3-xxs", "context": 262144, "output": 32768 },
+  "output": "opencode-json"
+}

@@ -1,0 +1,1 @@
+`bun test` fails in `src/format.test.ts`. Fix `formatBytes` in `src/format.ts` so the tests pass; don't change the tests. Sizes use binary units (1 KiB = 1024 B), whole bytes have no decimals, and a value that rounds up to 1024 of a unit should be shown in the next unit instead.

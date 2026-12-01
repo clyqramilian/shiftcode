@@ -275,13 +275,16 @@ Every run asks for your approval first, since it uses your Claude plan or API ke
 ## Measuring
 
 `script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each
-chat request's size, tools and the server's own prompt and generation timings:
+chat request's size, tools, the server's own prompt and generation timings (llama.cpp `timings`, or `usage`
+from servers without them), the tool calls the model made and which of the previous step's tool results
+look like failures or edit misses:
 
 ```sh
 node script/shiftcode/trace-proxy.mjs 8090 http://127.0.0.1:8080 trace.jsonl
 ```
 
-Point the harness at `http://127.0.0.1:8090/v1` and read `trace.jsonl`.
+Point the harness at `http://127.0.0.1:8090/v1` and read `trace.jsonl`. `prompt_n` is the prompt tokens the
+server had to process and `cache_n` those it reused from its cache.
 
 `script/shiftcode/cache-probe.mjs` talks to MoEShift directly and measures how many prompt tokens it reads
 again at each kind of boundary shiftcode produces, from the server's own `timings` (`prompt_n` read,
@@ -310,6 +313,106 @@ and force a full read; the probe shows whether it does on the model you run. A r
 replaces the conversation MoEShift has cached.
 
 ## Benchmark
+
+### Eval suite
+
+`script/shiftcode/eval/` holds 12 small coding tasks and a runner that measures a harness on them. Each task
+has a prompt, a starting repository and hidden tests the agent never sees, which decide pass or fail:
+
+| Task | Kind |
+|---|---|
+| `py-fix-slugify`, `ts-format-bytes` | Fix a failing test |
+| `py-parse-duration`, `ts-semver-compare`, `go-top-words` | Add a function with edge cases |
+| `py-move-pricing`, `ts-logger-levels` | Multi-file refactor |
+| `py-inventory-large` | Find and change code in a 630-line file (tool output size) |
+| `py-ini-config`, `ts-cart-reducer` | Several edits to one file (edit accuracy) |
+| `ts-csv-toolkit` | Longer task in three parts (todos, compaction) |
+| `sh-rotate-logs` | Fix a shell script |
+
+The tasks need `python3` and `bun`; `go-top-words` is skipped without `go`. On the Mac, with MoEShift
+serving on port 8080 as usual:
+
+```sh
+node script/shiftcode/eval/run.mjs --selftest             # every task fails as given and passes when solved
+node script/shiftcode/eval/run.mjs --harness shiftcode    # 12 tasks x 3 runs with the installed shiftcode
+```
+
+For every task and run, the runner copies the task's repository to a temporary git repository, starts the
+trace proxy in front of `--target` (default `http://127.0.0.1:8080`), runs the harness there headless
+(`shiftcode run --format json --auto --standalone --archived`), then copies in the hidden tests and runs
+them. It records pass or fail, wall time, requests, prompt tokens processed and cached, prompt processing and
+generation seconds, tokens generated, tool output size, failed tool calls and edit misses (`old` text not
+found). For shiftcode and opencode the tool counts come from `--format json` and include calls made inside
+Code Mode; for other harnesses they are read from the tool results the proxy sees.
+
+Everything lands in `script/shiftcode/eval/results/<time>/`: `results.jsonl` (one line per run),
+`report.md`, and per run the harness output, the trace and the test output. Running again with
+`--out <that directory>` skips the runs already recorded, so an interrupted suite resumes. `--runs`,
+`--tasks a,b` and `--timeout <seconds>` (default 900 per run) narrow it down; a full run of one
+config, at a few minutes per run, takes two to three hours.
+
+The harness runs with your own shiftcode config (title and compaction models included) plus an `eval`
+provider that points at the proxy, set through `OPENCODE_CONFIG_CONTENT`; `--var model=<id>`,
+`--var context=<tokens>` and `--var bin=<path>` adjust it. Its sessions are created archived. Runs of
+different configs and tasks alternate, so slow drift on the machine spreads evenly.
+
+**Cold and warm server cache.** By default every run starts with a cold server cache. Before each run the
+runner erases the server's slots with llama.cpp's `POST /slots/<id>?action=erase`; llama.cpp serves it only
+when started with `--slot-save-path`, and the runner stops with an explanation when the server refuses it.
+llama.cpp's `--cache-ram` prompt cache survives a slot erase, so the runner checks each cold run's first
+request: if it still reused cached tokens, the run prints a warning and the report counts it. A server
+restart clears everything. `--restart-cmd` runs a command before each run that stops the server and starts
+it again in the background, and the runner waits for `/health` before going on:
+
+```sh
+node script/shiftcode/eval/run.mjs --harness shiftcode \
+  --restart-cmd 'pkill -x moeshift; sleep 2; (moeshift >>~/.local/state/shiftcode/moeshift.log 2>&1 &)'
+```
+
+The command must have stopped the old server when it returns; adjust it to how MoEShift runs on your machine.
+A restart reloads the model before every run. `--warm` keeps the server's cache between runs, as in everyday
+use. Each result records `cache` (`cold` or `warm`) and `first_cached_tokens`, and the report shows warm runs
+as a separate config, `<label> (warm)`, so cold and warm runs never mix.
+
+**Comparing two configs.** Give each a label. To compare the installed shiftcode with a branch, build the
+branch the way `install.sh` does and point the second label at its binary:
+
+```sh
+(cd ../shiftcode-branch/packages/cli && OPENCODE_CHANNEL=shiftcode bun run build --single --skip-web-ui)
+node script/shiftcode/eval/run.mjs --out script/shiftcode/eval/results/my-change \
+  --harness base=shiftcode \
+  --harness new=shiftcode --var new.bin=../shiftcode-branch/packages/cli/dist/cli-darwin-arm64/bin/shiftcode
+```
+
+`--var <label>.<name>=<value>` sets a value for one config only. `--harness opencode` runs the installed
+opencode the same way. `--harness pi` runs pi in print mode; pi reads its base URL from
+`~/.pi/agent/models.json`, so the proxy listens on port 8090 for it and that provider (`--var
+provider=<name>`) must point at `http://127.0.0.1:8090/v1`. Harness configs are JSON files in
+`script/shiftcode/eval/harnesses/`; `shiftcode-dev` runs a checkout from source with Bun, without the
+release-only behavior.
+
+The report gives each config's pass rate and, per suite run (every task once), the sum of each metric:
+the median and the min–max over the runs. With two configs it adds a comparison: the change in each median,
+whether it is beyond the run-to-run spread (each median outside the other config's min–max) or within it,
+and per task the pass counts and median prompt processing and wall time. `report.mjs` rebuilds it from
+one or more result directories:
+
+```sh
+node script/shiftcode/eval/report.mjs script/shiftcode/eval/results/my-change [--compare base new] [--json]
+```
+
+A task is a directory in `script/shiftcode/eval/tasks/` with `prompt.md`, `repo/` (the starting files),
+`hidden/` (test files copied over the repository after the run), `solution/` (a reference solution, used
+only by `--selftest` and the mock) and `task.json` (`test`: the command that must exit 0; optional
+`timeout` and `requires`). `mock-model.mjs` is a scripted OpenAI-compatible server that solves the tasks
+from `solution/`, with one deliberately missed edit each, for testing the runner without a model:
+
+```sh
+node script/shiftcode/eval/mock-model.mjs 18080 &
+node script/shiftcode/eval/run.mjs --harness shiftcode-dev --target http://127.0.0.1:18080 --runs 1
+```
+
+### First measurements
 
 Measured 2026-11-30 on the M6 MacBook with Qwen 3.8 Flash Next on MoEShift, with one warmed server and
 the same coding task for each tool: fix a failing test, add a `most_valuable(lines, n)` function with

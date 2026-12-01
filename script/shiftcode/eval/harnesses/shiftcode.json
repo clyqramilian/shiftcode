@@ -1,0 +1,19 @@
+{
+  "description": "Installed shiftcode (release channel). --var bin=<path> runs another build, for example a worktree's packages/cli/dist/cli-darwin-arm64/bin/shiftcode.",
+  "cmd": ["{bin}", "run", "--format", "json", "--auto", "--standalone", "--archived", "{prompt}"],
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": {
+      "model": "eval/{model}",
+      "provider": {
+        "eval": {
+          "npm": "@ai-sdk/openai-compatible",
+          "name": "eval",
+          "options": { "baseURL": "{baseURL}" },
+          "models": { "{model}": { "name": "{model}", "limit": { "context": "{context}", "output": "{output}" } } }
+        }
+      }
+    }
+  },
+  "vars": { "bin": "shiftcode", "model": "qwen-3.8-flash-next-rco-gsq-iq3-xxs", "context": 262144, "output": 32768 },
+  "output": "opencode-json"
+}

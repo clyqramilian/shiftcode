@@ -1,0 +1,6 @@
+{
+  "description": "pi in print mode. pi takes its base URL from ~/.pi/agent/models.json, not the command line, so the proxy listens on the fixed port 8090: point that provider's baseUrl at http://127.0.0.1:8090/v1. --var provider=<name> and --var model=<id> select it.",
+  "cmd": ["{bin}", "-p", "--no-session", "--provider", "{provider}", "--model", "{model}", "{prompt}"],
+  "vars": { "bin": "pi", "provider": "moeshift", "model": "qwen-3.8-flash-next-rco-gsq-iq3-xxs" },
+  "proxyPort": 8090
+}
