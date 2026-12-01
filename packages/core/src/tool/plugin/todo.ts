@@ -10,15 +10,14 @@ import DESCRIPTION from "../todowrite.txt"
 export const name = "todowrite"
 
 export const Info = Schema.Struct({
-  content: Schema.String.annotate({ description: "Brief description of the task" }),
-  status: Schema.Literals(["pending", "in_progress", "completed", "cancelled"]).annotate({
-    description: "Current status of the task: pending, in_progress, completed, cancelled",
-  }),
+  content: Schema.String,
+  // shiftcode: the enum explains itself; field and list descriptions only add prompt tokens.
+  status: Schema.Literals(["pending", "in_progress", "completed", "cancelled"]),
 })
 export type Info = typeof Info.Type
 
 export const Input = Schema.Struct({
-  todos: Schema.Array(Info).annotate({ description: "The updated todo list" }),
+  todos: Schema.Array(Info),
 })
 
 export const Output = Schema.Struct({
