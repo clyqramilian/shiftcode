@@ -61,6 +61,19 @@ export type FinishReason = Schema.Schema.Type<typeof FinishReason>
  * — for fields we don't normalize and for billing-level audit trails.
  * Matches the same escape-hatch field on `LLMEvent`.
  */
+// shiftcode: prompt processing and generation as the server itself measured them, from llama.cpp's `timings`.
+// Local servers report it; cloud APIs do not, so it stays unset there.
+export const ServerTimings = Schema.Struct({
+  /** Prompt tokens the server processed for this request (prefill), excluding those it reused from its cache. */
+  promptTokens: Schema.Number,
+  promptMs: Schema.Number,
+  /** Prompt tokens reused from the server's cache, when the server reports or implies them. */
+  cachedTokens: Schema.optional(Schema.Number),
+  generatedTokens: Schema.Number,
+  generationMs: Schema.Number,
+}).annotate({ identifier: "AI.ServerTimings" })
+export type ServerTimings = Schema.Schema.Type<typeof ServerTimings>
+
 export class Usage extends Schema.Class<Usage>("AI.Usage")({
   /** Effective input size of the final message iteration, when reported; not billed totals. */
   contextTokens: Schema.optional(Schema.Number),
@@ -77,6 +90,7 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * tokens themselves.
    */
   cost: Schema.optional(Schema.Number),
+  timings: Schema.optional(ServerTimings),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {
   /**
