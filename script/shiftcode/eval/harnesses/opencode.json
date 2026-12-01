@@ -1,0 +1,19 @@
+{
+  "description": "Installed opencode. It reads its own config (~/.config/opencode) plus this provider.",
+  "cmd": ["{bin}", "run", "--format", "json", "--auto", "--standalone", "--archived", "{prompt}"],
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": {
+      "model": "eval/{model}",
+      "provider": {
+        "eval": {
+          "npm": "@ai-sdk/openai-compatible",
+          "name": "eval",
+          "options": { "baseURL": "{baseURL}" },
+          "models": { "{model}": { "name": "{model}", "limit": { "context": "{context}", "output": "{output}" } } }
+        }
+      }
+    }
+  },
+  "vars": { "bin": "opencode", "model": "qwen-3.8-flash-next-rco-gsq-iq3-xxs", "context": 262144, "output": 32768 },
+  "output": "opencode-json"
+}
