@@ -80,6 +80,15 @@ describe("Flag.resolve", () => {
       ])
   })
 
+  test("todo stays off in shiftcode release builds until experimental.todo turns it on", () => {
+    expect(Flag.resolve({ entries: [], channel: "shiftcode" }).todo.enabled).toBe(false)
+    expect(Flag.resolve({ entries: [document({ all_flags: true })], channel: "shiftcode" }).todo.enabled).toBe(false)
+    expect(Flag.resolve({ entries: [document({ todo: true })], channel: "shiftcode" }).todo).toEqual({
+      enabled: true,
+      source: "config",
+    })
+  })
+
   test.each(["full_codemode", "sqlite_fts"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {

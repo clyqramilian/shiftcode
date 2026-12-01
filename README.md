@@ -285,6 +285,41 @@ Every run asks for your approval first, since it uses your Claude plan or API ke
 `{ "permissions": [{ "action": "claude_code", "resource": "*", "effect": "allow" }] }`; to turn the tool off, use
 `"effect": "deny"`.
 
+### Todo list
+
+The `todowrite` tool keeps a plan the interface shows beside the session. It is off by default; turn it on with
+`{ "experimental": { "todo": true } }`. It adds about 650 characters to every request. The list is not
+re-injected into the conversation: the model's latest `todowrite` call already carries the whole list, so nothing
+earlier in the history changes and the prompt cache keeps matching.
+
+### Tool names in Qwen Code's shape
+
+Models follow tools best in the shape they were trained on. Qwen models are trained with
+[Qwen Code](https://github.com/QwenLM/qwen-code), so shiftcode can present its core tools under Qwen Code's names
+and parameters:
+
+```json
+{ "experimental": { "tool_profile": "qwen" } }
+```
+
+| opencode | qwen |
+|---|---|
+| `read` (`path`) | `read_file` (`file_path`) |
+| `write` (`path`) | `write_file` (`file_path`) |
+| `edit` (`path`, `oldString`, `newString`, `replaceAll`) | `edit` (`file_path`, `old_string`, `new_string`, `replace_all`) |
+| `shell` (`workdir`, `background`) | `run_shell_command` (`directory`, `is_background`) |
+| `grep` (`include`, `caseSensitive`) | `grep_search` (`glob`, `case_sensitive`) |
+| `webfetch`, `websearch`, `todowrite`, `question` | `web_fetch`, `web_search`, `todo_write`, `ask_user_question` |
+| `subagent` (`agent`) | `agent` (`subagent_type`) |
+
+Only names and parameter keys change, at the boundary to the model; the tools behave as before (`offset` stays
+1-based, grep stays case-sensitive), and sessions, permissions and the interface keep the opencode names. It adds
+about 100 characters to the first request. The default is `"opencode"`.
+
+To compare variants, run the same tasks with two configs that differ only in these settings, for example A
+`{}` and B `{ "experimental": { "tool_profile": "qwen", "todo": true } }`, with the eval suite or the
+[trace proxy](#measuring), and keep the default until the results favor a change.
+
 ## Measuring
 
 `script/shiftcode/trace-proxy.mjs` sits between a harness and an OpenAI-compatible server and logs each
