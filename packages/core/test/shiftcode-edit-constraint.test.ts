@@ -159,6 +159,21 @@ describe("MoEShift edit substring constraint", () => {
     }),
   )
 
+  it.live("keeps read and edit out of full Code Mode, where MoEShift couldn't see them", () =>
+    Effect.gen(function* () {
+      const directory = yield* project
+      const names = (request: LLMRequest) => request.tools.map((tool) => tool.name)
+      // Release builds offer edit directly; full Code Mode moves it into execute programs.
+      const codemode = yield* session(directory).pipe(Effect.provide(release("full_codemode")))
+      expect(names(codemode[0]!)).toContain("execute")
+      expect(names(codemode[0]!)).not.toContain("edit")
+      yield* Effect.promise(() => Bun.write(path.join(directory, "a.txt"), "one\r\ntwo\r\nthree\r\n"))
+      const constrained = yield* session(directory).pipe(Effect.provide(release("full_codemode,edit_constraint")))
+      expect(names(constrained[0]!)).toEqual(expect.arrayContaining(["execute", "read", "edit"]))
+      expect(constraint(constrained[1]!)?.files).toEqual({ [path.join(directory, "a.txt")]: "one\ntwo\nthree\n" })
+    }),
+  )
+
   it.live("is off for other providers and without the flag", () =>
     Effect.gen(function* () {
       const directory = yield* project

@@ -11,6 +11,11 @@ export function modelTools(input: {
   readonly model?: Model.Info
   readonly websearch: boolean
   readonly fullCodeMode: boolean
+  /**
+   * shiftcode: MoEShift's edit substring constraint is on. It needs read and edit as tool calls: MoEShift scans the
+   * edit call's arguments, and only read calls show which files to send. Inside an execute program it sees neither.
+   */
+  readonly editConstraint?: boolean
 }): ModelTools {
   const hidden = new Set<string>()
   if (!input.websearch) hidden.add("websearch")
@@ -22,7 +27,7 @@ export function modelTools(input: {
     for (const name of usesPatch(input.model) ? ["edit", "write"] : ["patch"]) hidden.add(name)
   }
 
-  return { hidden, direct: new Set<string>() }
+  return { hidden, direct: new Set<string>(input.editConstraint ? ["read", "edit"] : []) }
 }
 
 function usesPatch(model: Model.Info) {
