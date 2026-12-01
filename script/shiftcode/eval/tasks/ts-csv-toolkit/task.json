@@ -1,0 +1,6 @@
+{
+  "kind": "long task with several parts",
+  "lang": "typescript",
+  "test": "bun test ./hidden.test.ts",
+  "timeout": 1500
+}

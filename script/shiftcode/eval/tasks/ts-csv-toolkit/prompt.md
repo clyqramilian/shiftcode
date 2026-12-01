@@ -1,0 +1,1 @@
+Implement the small CSV toolkit described in `README.md`. The three modules in `src/` are stubs that throw "not implemented": `csv.ts` (parse and stringify), `table.ts` (rows to records and back) and `stats.ts` (column summaries). Work through them one at a time, write tests for each in `src/*.test.ts`, and run `bun test` until everything passes.

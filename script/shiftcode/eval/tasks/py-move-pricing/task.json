@@ -1,0 +1,5 @@
+{
+  "kind": "multi-file refactor",
+  "lang": "python",
+  "test": "python3 -m unittest -v test_hidden"
+}
