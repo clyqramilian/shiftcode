@@ -36,8 +36,8 @@ opencode's updater would install opencode over it.
 
 ### Versions
 
-shiftcode has its own version numbers, tagged `shiftcode-v<version>`. 0.1.0 is based on opencode 2.4.3. A
-build from source between releases reports a version like `0.1.0-3-gabc1234`.
+shiftcode has its own version numbers, tagged `shiftcode-v<version>`. 0.1.0 through 0.3.0 are based on opencode
+2.4.3. A build from source between releases reports a version like `0.3.0-3-gabc1234`.
 
 ## Configure
 
