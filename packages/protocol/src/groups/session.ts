@@ -199,20 +199,32 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
           agent: Agent.ID.pipe(Schema.optional),
           model: Model.Ref.pipe(Schema.optional),
+          sessionID: Session.ID.pipe(Schema.optional).annotate({
+            description:
+              "Warm this existing session's next request instead: its history, then `draft` as the new message. Its own agent and model are used.",
+          }),
+          draft: Schema.String.pipe(Schema.optional).annotate({
+            description: "With `sessionID`: the user's unsent message so far. Empty or absent sends a placeholder.",
+          }),
         }),
         success: Schema.Struct({
           data: Schema.Struct({
             started: Schema.Boolean.annotate({
               description: "False when a session request or another warm-up is already running.",
             }),
+            reason: Schema.Literals(["busy", "remote"]).pipe(Schema.optional).annotate({
+              description:
+                "Why it did not start. `remote`: the session's model is not served from this machine, so later warm-ups of it will not start either.",
+            }),
           }),
         }).annotate({ identifier: "SessionWarmupResponse" }),
+        error: [SessionNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.warmup",
           summary: "Warm up a new session's prompt",
           description:
-            "Send, in the background, the system prompt and tools the first request of a new session with this location, agent and model would start with, plus a placeholder message and one output token, so a local server has that prefix cached. Sent only when the model's server is on a loopback address. Nothing is stored. Experimental: may change without compatibility guarantees.",
+            "Send, in the background, the system prompt and tools the first request of a new session with this location, agent and model would start with, plus a placeholder message and one output token, so a local server has that prefix cached. With `sessionID`, send that session's next request instead, with `draft` as the message. Sent only when the model's server is on a loopback address, and aborted when a session starts running. Nothing is stored. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )

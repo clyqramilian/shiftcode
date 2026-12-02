@@ -376,6 +376,10 @@ export const locationLayer = Layer.effect(
   }),
 )
 
+// shiftcode: exported so the egress ledger can tell it from a real address.
+/** The SDK sends the request itself, so the route's base URL is never contacted. */
+export const PLACEHOLDER_BASE_URL = "https://ai-sdk.local"
+
 function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   const packageName = Provider.packageName(info.package!)
   const projected = mapBodyToProviderOptions(info, packageName)
@@ -389,7 +393,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     protocol: "ai-sdk",
     // AI SDK providers convert tool schemas themselves, so model-family sanitizers stay off here.
     sanitizer: "none",
-    endpoint: Endpoint.path("/", { baseURL: "https://ai-sdk.local" }),
+    endpoint: Endpoint.path("/", { baseURL: PLACEHOLDER_BASE_URL }),
     auth: Auth.none,
     transport: {
       id: "ai-sdk",

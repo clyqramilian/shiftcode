@@ -7,9 +7,15 @@ import path from "node:path"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { Egress } from "../../egress.js"
 import { Permission } from "../../permission.js"
+import { which } from "../../util/which.js"
 
 export const name = "claude_code"
+/** The `claude` command this tool runs. */
+export const binary = () => process.env.SHIFTCODE_CLAUDE_BIN ?? "claude"
+/** Whether that command is installed, so a run can start at all. */
+export const installed = () => which(binary()) !== null
 export const DEFAULT_TIMEOUT_SECONDS = 600
 export const MAX_TIMEOUT_SECONDS = 3600
 const MAX_OUTPUT_CHARS = 30_000
@@ -85,6 +91,7 @@ export const Plugin = {
   id: "shiftcode.tool.claude-code",
   effect: Effect.fn("ClaudeCodeTool.Plugin")(function* (ctx: Context) {
     const permission = yield* Permission.Service
+    const egress = yield* Egress.Service
     // Per shiftcode session: the Claude Code sessions it started, and the processes still running.
     const sessions = new Map<string, Map<string, Record>>()
     const running = new Map<string, ChildProcess>()
@@ -98,7 +105,7 @@ export const Plugin = {
 
     const run = (input: typeof Input.Type, owner: string, directory: string) =>
       Effect.callback<string, Error>((resume, signal) => {
-        const child = spawn(process.env.SHIFTCODE_CLAUDE_BIN ?? "claude", args({ ...input, prompt: input.prompt! }), {
+        const child = spawn(binary(), args({ ...input, prompt: input.prompt! }), {
           cwd: directory,
           stdio: ["ignore", "pipe", "pipe"],
           env: process.env,
@@ -194,6 +201,14 @@ export const Plugin = {
                 resources: [directory],
                 metadata: input,
                 ...Permission.invocation(context),
+              })
+              // shiftcode: Claude Code sends the task, and any files it reads, to Anthropic or ANTHROPIC_BASE_URL.
+              yield* egress.record({
+                sessionID: context.sessionID,
+                destination: process.env.ANTHROPIC_BASE_URL || "api.anthropic.com",
+                purpose: "claude_code",
+                detail: "task, plus the files Claude Code reads",
+                tokens: Egress.estimateTokens(input.prompt),
               })
               const output = yield* run(input, context.sessionID, directory)
               return { output, content: output }

@@ -309,6 +309,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalEgressListInput,
+  ExperimentalEgressListOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -854,7 +856,13 @@ const EndpointExperimentalSessionWarmup =
   (raw: RawClient["server.session"]) => (input?: ExperimentalSessionWarmupInput) =>
     preserveEffect<ExperimentalSessionWarmupOutput>()(
       raw["session.warmup"]({
-        payload: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
+        payload: {
+          location: input?.["location"],
+          agent: input?.["agent"],
+          model: input?.["model"],
+          sessionID: input?.["sessionID"],
+          draft: input?.["draft"],
+        },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
@@ -1954,6 +1962,15 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalEgressList =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalEgressListInput) =>
+    preserveEffect<ExperimentalEgressListOutput>()(
+      raw["egress.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2011,6 +2028,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
   },
+  egress: { list: EndpointExperimentalEgressList(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

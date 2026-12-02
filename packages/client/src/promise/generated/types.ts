@@ -123,6 +123,14 @@ export type SessionStructuredError = {
   retryAfterMs?: number
 }
 
+export type TokenUsageTimings = {
+  promptTokens: number
+  promptMs: number
+  cachedTokens?: number
+  generatedTokens: number
+  generationMs: number
+}
+
 export type SessionInterruptResponse = { interrupted: boolean }
 
 export type FormID = string
@@ -154,7 +162,7 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
-export type SessionWarmupResponse = { data: { started: boolean } }
+export type SessionWarmupResponse = { data: { started: boolean; reason?: "busy" | "remote" | undefined } }
 
 export type InstructionEntryKey = string
 
@@ -396,6 +404,18 @@ export type PushRegistered = { publicKey: string }
 export type SpaceCursor = string
 
 export type SpaceEpoch = string
+
+export type EgressScope = "external" | "lan"
+
+export type EgressPurpose =
+  | "model"
+  | "compaction"
+  | "title"
+  | "generate"
+  | "webfetch"
+  | "websearch"
+  | "claude_code"
+  | "mcp"
 
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
@@ -1086,6 +1106,16 @@ export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
 
+export type EgressEntry = {
+  time: number
+  sessionID: SessionID
+  host: string
+  scope: EgressScope
+  purpose: EgressPurpose
+  detail?: string
+  tokens?: number
+}
+
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
 export type WebSearchProvider = { id: WebSearchID; name: string }
@@ -1564,6 +1594,7 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost: MoneyUSD
     tokens: TokenUsageInfo
+    timings?: TokenUsageTimings
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -2808,9 +2839,18 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           browser_stream_tunnel?: boolean
+          edit_constraint?: boolean
           video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
+          tool_profile?: "opencode" | "qwen"
+          stuck?: {
+            enabled?: boolean
+            repeat?: number
+            edit_misses?: number
+            command_failures?: number
+            idle_steps?: number
+          }
           subagent_depth?: number
           location_idle_timeout?: string | false
           policies?: Array<{
@@ -2974,6 +3014,7 @@ export type SessionMessageAssistant = {
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
+  timings?: TokenUsageTimings
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
 }
@@ -4122,6 +4163,8 @@ export type ExperimentalSessionWarmupInput = {
   readonly location?: { readonly directory: string } | null | undefined
   readonly agent?: string | null | undefined
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly sessionID?: string | null | undefined
+  readonly draft?: string | null | undefined
 }
 
 export type ExperimentalSessionWarmupOutput = SessionWarmupResponse["data"]
@@ -5136,6 +5179,10 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalEgressListInput = { readonly sessionID: string }
+
+export type ExperimentalEgressListOutput = { data: Array<EgressEntry> }["data"]
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

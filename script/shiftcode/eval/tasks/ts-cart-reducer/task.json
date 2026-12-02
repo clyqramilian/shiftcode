@@ -1,0 +1,5 @@
+{
+  "kind": "several edits to one file",
+  "lang": "typescript",
+  "test": "bun test ./hidden.test.ts"
+}

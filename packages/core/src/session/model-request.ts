@@ -31,15 +31,21 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import type { LLMEvent } from "@opencode/ai/effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { AISDK } from "../aisdk.js"
 import { App } from "../app.js"
+import { Egress } from "../egress.js"
 import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { EditTool } from "../tool/plugin/edit.js"
 import { QuestionTool } from "../tool/plugin/question.js"
+import { ToolProfile } from "../tool/profile.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { EditConstraint } from "./edit-constraint.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -76,6 +82,8 @@ export interface Prepared<Event = SessionRequest> {
   readonly executeTool: (
     input: Parameters<Tool.Snapshot["execute"]>[0],
   ) => Effect.Effect<Tool.NormalizedResult, ExecuteError>
+  /** shiftcode: maps the model's tool events back to opencode's names when a tool profile renamed them. */
+  readonly fromModel?: (event: LLMEvent) => LLMEvent
 }
 
 export interface Input {
@@ -90,6 +98,8 @@ export interface Input {
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
   readonly inputTokens?: { readonly measured: number; readonly estimated: number }
+  /** shiftcode: files for MoEShift's edit substring constraint, by absolute path; see EditConstraint. */
+  readonly editFiles?: Readonly<Record<string, string>>
 }
 
 /** The default output limit: the catalog limit, fitted to the room the prompt leaves in the context window. */
@@ -117,7 +127,10 @@ export const baseTranscript = (input: {
       SystemPart.make(
         input.agent.system
           ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
+          : SessionSystemPrompt.make(
+              input.tools.definitions.map((tool) => tool.name),
+              (tool) => ToolProfile.name(input.tools.profile, tool),
+            ),
       ),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
@@ -268,6 +281,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const egress = yield* Egress.Service
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -317,6 +331,13 @@ export const layer = Layer.effect(
       const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
       const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
       const affinity = SessionAffinity.get(session)
+      // Strip the stored metadata hooks could read, so it never reaches the provider.
+      const messages = shaped.messages.map((message) => {
+        const { metadata, ...rest } = message
+        return metadata === undefined ? message : Message.make(rest)
+      })
+      const profile = input.tools?.profile
+      const advertised = Array.from(hooked, ([name, t]) => ({ ...t, name }))
       const base = ai.request({
         model: model.model,
         headers: {
@@ -334,18 +355,14 @@ export const layer = Layer.effect(
         promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
         messages: boundImages(
           unsupportedParts(
-            shaped.messages.map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
+            profile ? ToolProfile.messages(profile, messages) : messages,
             model.capabilities,
             model.model.provider,
           ),
         ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
+        tools: profile ? ToolProfile.definitions(profile, advertised) : advertised,
         toolChoice: input.toolChoice,
         ...generation,
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
@@ -357,6 +374,9 @@ export const layer = Layer.effect(
         baseURL,
         headers: { ...base.headers },
       })
+      // shiftcode: requests list tools in the order `hooked` does, so the same index finds edit as the model sees it.
+      const edit = Array.from(hooked.values()).findIndex((t) => t.name === EditTool.name)
+      const constraint = EditConstraint.body(input.editFiles, Array.from(hooked.values())[edit], base.tools[edit])
       const route =
         modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
           ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
@@ -365,7 +385,23 @@ export const layer = Layer.effect(
         ...base,
         model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
         headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        // Overlaid on the body after the protocol renders it, so the messages and tools are what they'd be without it.
+        ...(constraint ? { http: { body: constraint } } : {}),
       }
+      // shiftcode: record where the request goes, unless a hook already supplied the title or summary.
+      if (!("result" in shaped) || shaped.result === undefined)
+        yield* egress.record({
+          sessionID: session.id,
+          // AI SDK routes carry a placeholder; the real URL stays in the SDK's settings, so count them as external.
+          ...(route.endpoint.baseURL && route.endpoint.baseURL !== AISDK.PLACEHOLDER_BASE_URL
+            ? { destination: route.endpoint.baseURL }
+            : { destination: model.ref.providerID, scope: "external" as const }),
+          purpose: kind === "primary" ? "model" : kind,
+          detail: `${model.ref.providerID}/${model.ref.id}`,
+          tokens: input.inputTokens
+            ? input.inputTokens.measured + input.inputTokens.estimated
+            : Egress.estimateTokens([shaped.system, shaped.messages]),
+        })
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
         (yield* hooks.has("session", "http.response", model.ref.providerID))
@@ -430,6 +466,7 @@ export const layer = Layer.effect(
         event: shaped,
         request,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
+        ...(profile ? { fromModel: ToolProfile.fromModel(profile) } : {}),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot
@@ -470,5 +507,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Egress.node],
 })

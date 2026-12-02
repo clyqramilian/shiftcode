@@ -8,6 +8,7 @@ import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
+import { Egress } from "../egress.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
@@ -975,6 +976,8 @@ const layer = Layer.effectDiscard(
     yield* bus.project(SessionEvent.Deleted, (event) =>
       Effect.gen(function* () {
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        // shiftcode: the egress ledger goes with the session.
+        yield* Egress.removeSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
       }),
     )

@@ -26,6 +26,7 @@ import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Shell } from "@opencode/core/shell"
 import { Job } from "@opencode/core/job"
+import { Egress } from "@opencode/core/egress"
 import { KV } from "@opencode/core/kv"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Global } from "@opencode/util/global"
@@ -118,6 +119,8 @@ const applicationServiceNodes = [
   PushList.node,
   PushSender.node,
   PushWatcher.node,
+  // shiftcode: read by the egress route.
+  Egress.node,
 ] as const
 const applicationServices = LayerNode.group(applicationServiceNodes)
 

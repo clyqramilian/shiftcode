@@ -315,6 +315,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalEgressListInput,
+  ExperimentalEgressListOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1123,9 +1125,15 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/session/warmup`,
-              body: { location: input?.["location"], agent: input?.["agent"], model: input?.["model"] },
+              body: {
+                location: input?.["location"],
+                agent: input?.["agent"],
+                model: input?.["model"],
+                sessionID: input?.["sessionID"],
+                draft: input?.["draft"],
+              },
               successStatus: 200,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 404],
               empty: false,
             },
             requestOptions,
@@ -2064,6 +2072,19 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+      },
+      egress: {
+        list: (input: ExperimentalEgressListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalEgressListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/egress/session/${encodeURIComponent(input.sessionID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
       },
       migration: {
         v1: {

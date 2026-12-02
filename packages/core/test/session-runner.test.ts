@@ -4335,6 +4335,27 @@ describe("SessionRunnerLLM", () => {
     expect(systemTexts(s.requests.at(-1)!)).not.toContain("Changed context")
   })
 
+  // shiftcode: llama.cpp's prefill and generation timings reach the assistant message; cloud steps have none.
+  scenario("projects server timings onto the assistant message", function* (s) {
+    const timings = { promptTokens: 300, promptMs: 2500, cachedTokens: 3700, generatedTokens: 20, generationMs: 1000 }
+    yield* s.admit("Local")
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: { normalized: "stop" }, usage: { inputTokens: 4000, outputTokens: 20, timings } },
+        LLMEvent.textStart({ id: "text-local" }),
+        LLMEvent.textDelta({ id: "text-local", text: "Hi" }),
+        LLMEvent.textEnd({ id: "text-local" }),
+      ),
+    )
+    yield* s.resume
+    yield* s.admit("Cloud")
+    yield* s.llm.push(TestLLM.text("Hello", "text-cloud"))
+    yield* s.resume
+
+    const assistants = (yield* s.context).filter((message) => message.type === "assistant")
+    expect(assistants.map((message) => message.timings)).toEqual([timings, undefined])
+  })
+
   scenario("projects reasoning and tool events without executing or continuing tools", function* (s) {
     yield* s.admit("Use tools")
 
@@ -6719,6 +6740,43 @@ describe("SessionRunnerLLM", () => {
       yield* s.runPrompt("Try a new response")
       expect(s.requests).toHaveLength(6)
       expect(yield* syntheticCount).toBe(expectedNudges(3))
+    })
+  }
+
+  // shiftcode: a model repeating the same call is nudged with a note at the end of its history, then the user is asked.
+  for (const choice of ["continue", "steer"] as const) {
+    scenario(`nudges a model going in circles, then asks the user (${choice})`, function* (s) {
+      const forms = yield* Form.Service
+      const created = yield* Queue.unbounded<Form.Info>()
+      yield* s.bus.subscribe(Form.Event.Created).pipe(
+        Stream.runForEach((event) => Queue.offer(created, event.data.form)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const call = (id: string) => TestLLM.toolCall(id, "echo", { text: "same" })
+      yield* s.llm.push(call("c1"), call("c2"), call("c3"), call("c4"), call("c5"), TestLLM.text("Done", "done"))
+
+      const run = yield* s.runPrompt("Loop").pipe(Effect.forkChild)
+      const form = yield* Queue.take(created)
+      // Three identical calls nudge before the fourth step; two more after the nudge escalate before the sixth.
+      expect(s.requests).toHaveLength(5)
+      expect(s.requests[3]?.messages.at(-1)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: expect.stringContaining("with the same arguments 3 times") }],
+      })
+      const field = form.fields[0]
+      // The test agent has no claude_code tool, so only stopping and continuing are offered.
+      expect(field.type === "string" ? field.options?.map((option) => option.value) : undefined).toEqual([
+        "steer",
+        "continue",
+      ])
+      yield* forms.reply({ id: form.id, answer: { choice } })
+      yield* Fiber.join(run)
+
+      expect(s.requests).toHaveLength(choice === "continue" ? 6 : 5)
+      const notes = (yield* s.context).flatMap((message) =>
+        message.type === "synthetic" ? [message.metadata?.stuck] : [],
+      )
+      expect(notes).toEqual(["nudge", choice])
     })
   }
 

@@ -5,6 +5,8 @@ import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
+import { App } from "../../app.js"
+import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
@@ -12,6 +14,7 @@ import { Permission } from "../../permission.js"
 import { SessionInstructions } from "../../session/instructions.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
+import { ToolOutput } from "../../tool-output.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { Environment } from "../../environment/index.js"
 
@@ -22,7 +25,7 @@ const LocationInput = Schema.Struct({
     description: "First line or entry to read (1-based)",
   }),
   limit: ReadToolFileSystem.PageInput.fields.limit.annotate({
-    description: "Maximum lines or entries (default and cap 2000)",
+    description: "Maximum lines or entries",
   }),
 })
 export const Input = LocationInput
@@ -54,6 +57,8 @@ export const Plugin = {
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
+    const app = yield* App.Service
+    const config = yield* Config.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -69,6 +74,15 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
+              // A page follows the tool output limits when it goes to the model. A Code Mode script gets full pages,
+              // and the execute result it returns is bounded instead.
+              const configured = ToolOutput.limits(app, Config.latest(yield* config.entries(), "tool_output"))
+              const limits = context.codemode
+                ? undefined
+                : {
+                    maxLines: Math.min(configured.maxLines, ReadToolFileSystem.MAX_READ_LINES),
+                    maxBytes: Math.min(configured.maxBytes, ReadToolFileSystem.MAX_READ_BYTES),
+                  }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
@@ -115,6 +129,7 @@ export const Plugin = {
                     offset: input.offset,
                     limit: input.limit,
                   },
+                  limits,
                 ).pipe(
                   Effect.catchIf(
                     (error) => error instanceof Environment.NotFound,
@@ -125,10 +140,13 @@ export const Plugin = {
               }
 
               const read = (target: FileAccess.Target) =>
-                ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, {
-                  offset: input.offset,
-                  limit: input.limit,
-                })
+                ReadToolFileSystem.read(
+                  target.environment.files,
+                  target.absolute,
+                  target.resource,
+                  { offset: input.offset, limit: input.limit },
+                  limits,
+                )
 
               const requested = yield* access.authorizeRead(input.path, context)
               const result = yield* read(requested).pipe(

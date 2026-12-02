@@ -83,6 +83,8 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  /** shiftcode: whether the next step's automatic compaction would run, so a warm-up can skip that step. */
+  readonly due: (context: SessionContext.Loaded, estimate?: Estimate) => boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -289,13 +291,25 @@ export const layer = Layer.effect(
       native: boolean,
     ) {
       const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
-      // shiftcode: without a configured compaction model, summarize with a free OpenCode model whose window
-      // holds the whole session, so the local model's single slot stays free.
+      // shiftcode: the summary request carries the whole conversation, file contents and command output included,
+      // so the session's own model writes it unless another is named, and then the request is the session's own
+      // plus one message and reuses its prompt cache. `opencode/free` opts in to the preferred free OpenCode model
+      // whose window holds the session, which sends the conversation to OpenCode.
       const free =
-        agent && !agent.model && App.shiftcodeDefaults(app)
+        agent?.model && isFreeRef(agent.model)
           ? yield* catalog.free({ minContext: context.model.limit.context ?? total(estimatePrompt(context)) })
           : undefined
-      const ref = agent?.model ?? (free && Model.Ref.make({ providerID: free.providerID, id: free.id }))
+      const ref = free
+        ? Model.Ref.make({ providerID: free.providerID, id: free.id })
+        : agent?.model &&
+            !isFreeRef(agent.model) &&
+            // Naming the session's own model keeps the session's request, and with it the prompt cache.
+            !(
+              sameModel(agent.model, context.model.ref) &&
+              (agent.model.variant ?? context.model.ref.variant) === context.model.ref.variant
+            )
+          ? agent.model
+          : undefined
       const model =
         (agent &&
           ref &&
@@ -347,11 +361,15 @@ export const layer = Layer.effect(
           ? compactNatively(selected, budget, settings.keep)
           : model.context === context
             ? summarize(selected, budget, settings.keep)
-            : // shiftcode: a separate summary model (a free OpenCode model) may be unavailable; the session's own
-              // model still compacts.
+            : // shiftcode: a separately named summary model, such as a free OpenCode one, may be unavailable; the
+              // session's own model still compacts.
               summarize(selected, budget, settings.keep).pipe(
                 Effect.catch(() =>
-                  summarize(trigger, Math.min(budget, calculateCeiling(context.model.limit, settings.buffer)), settings.keep),
+                  summarize(
+                    trigger,
+                    Math.min(budget, calculateCeiling(context.model.limit, settings.buffer)),
+                    settings.keep,
+                  ),
                 ),
               )
       return yield* compaction.pipe(
@@ -419,8 +437,8 @@ export const layer = Layer.effect(
 
       const model = yield* selectModel(context, settings.buffer, false)
       // shiftcode: a background summary on the session's own model would compete with the session for a local
-      // server's single slot; only one on a separate model runs ahead.
-      if (App.shiftcodeDefaults(app) && model.context === context) return
+      // server's single slot; only one on a separate model runs ahead. Any variant of it runs on the same server.
+      if (App.shiftcodeDefaults(app) && sameModel(model.context.model.ref, context.model.ref)) return
       const usage: SessionUsage.Recorded[] = []
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
@@ -1016,6 +1034,10 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      due: (context, estimate) => {
+        const settings = state.get()
+        return settings.auto && due(context, calculateCeiling(context.model.limit, settings.buffer), estimate)
+      },
     })
   }),
 )
@@ -1063,6 +1085,12 @@ const cacheLifetime = (ttl: string | undefined) => {
   const match = ttl?.match(/^(\d+)(ms|s|m|h|d)$/)
   return match ? Number(match[1]) * DURATION_UNITS[match[2] as keyof typeof DURATION_UNITS] : CACHE_LIFETIME
 }
+
+/** shiftcode: `opencode/free` names no model; it opts in to the preferred free OpenCode model (`Model.free`). */
+const isFreeRef = (ref: Model.Ref) => ref.providerID === "opencode" && ref.id === "free"
+
+/** The same provider and model, whatever the variant. */
+const sameModel = (a: Model.Ref, b: Model.Ref) => a.providerID === b.providerID && a.id === b.id
 
 /** History loads from the latest completed compaction, so a previous one is always the first message. */
 const previousCompaction = (messages: ReadonlyArray<SessionMessage.Info>) => {

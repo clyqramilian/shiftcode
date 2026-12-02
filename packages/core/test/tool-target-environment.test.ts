@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
@@ -46,6 +47,7 @@ const fileToolsNode = makeLocationNode({
     ),
   ),
   deps: [
+    App.node,
     Tool.node,
     FileAccess.node,
     FileMutation.node,

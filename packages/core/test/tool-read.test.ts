@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import { beforeEach, describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -33,6 +34,7 @@ const readToolNode = makeLocationNode({
   name: "test/read-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(ReadTool.Plugin)),
   deps: [
+    App.node,
     Tool.node,
     FileAccess.node,
     Image.node,
@@ -128,9 +130,10 @@ const locationLayer = Layer.succeed(
 const unavailableImage = Layer.mock(Image.Service, {
   normalize: () => Effect.fail(new Image.ResizerUnavailableError()),
 })
-const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
+const readLayer = (imageLayer: Layer.Layer<Image.Service>, channel?: string) =>
   Layer.mergeAll(
     AppNodeBuilder.build(LayerNode.group([Tool.node, readToolNode, Skill.node]), [
+      App.node.replace(App.configured({ channel })),
       Environment.node.replace(environment),
       Permission.node.replace(permission),
       Config.node.replace(config),
@@ -145,6 +148,7 @@ const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
 const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
 const it = testEffect(readLayer(imageLayer).pipe(Layer.provide(noFlagOverrides)))
 const codeModeIt = testEffect(readLayer(imageLayer).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const shiftcodeIt = testEffect(readLayer(imageLayer, "shiftcode").pipe(Layer.provide(noFlagOverrides)))
 // Real-file tests provide their own layer per temp folder.
 const live = testEffect(noFlagOverrides)
 // Reads through the real filesystem with the location at `directory`.
@@ -241,6 +245,56 @@ describe("ReadTool", () => {
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
       expect(demoted.definitions[0]?.description).toContain("Text lines are prefixed with")
+    }),
+  )
+
+  const readLines = (input: { path: string; limit?: number }) =>
+    Effect.gen(function* () {
+      yield* seed(
+        path.join(process.cwd(), "long.txt"),
+        Array.from({ length: 500 }, (_, index) => `line ${index + 1}`).join("\n") + "\n",
+      )
+      const execution = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-read-long", name: "read", input },
+      })
+      if (execution.status !== "completed") throw new Error("Expected the read to complete")
+      const content = execution.content?.[0]
+      if (content?.type !== "text") throw new Error("Expected text content")
+      return { text: content.text, metadata: execution.metadata }
+    })
+
+  it.effect("reads a whole 500-line file in one page outside release builds", () =>
+    Effect.gen(function* () {
+      const result = yield* readLines({ path: "long.txt" })
+      expect(result.metadata).toEqual({ truncated: false })
+      expect(result.text).toStartWith("Read file long.txt, lines 1-500\n")
+    }),
+  )
+
+  shiftcodeIt.effect("pages at the release line limit and says where the file continues", () =>
+    Effect.gen(function* () {
+      for (const input of [{ path: "long.txt" }, { path: "long.txt", limit: 2_000 }]) {
+        const result = yield* readLines(input)
+        expect(result.metadata).toEqual({ truncated: true })
+        expect(result.text).toStartWith("Read file long.txt, lines 1-300\n1: line 1\n")
+        expect(result.text).toEndWith("300: line 300\n[Output truncated. Continue reading with offset: 301]")
+      }
+    }),
+  )
+
+  shiftcodeIt.effect("pages at the release byte limit", () =>
+    Effect.gen(function* () {
+      // 100 lines of 200 bytes: the 12 KiB limit is reached before the line limit.
+      yield* seed(path.join(process.cwd(), "wide.txt"), Array.from({ length: 100 }, () => "x".repeat(199)).join("\n"))
+      const execution = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-read-wide", name: "read", input: { path: "wide.txt" } },
+      })
+      if (execution.status !== "completed") throw new Error("Expected the read to complete")
+      expect(execution.output).toMatchObject({ offset: 1, next: 62 })
     }),
   )
 

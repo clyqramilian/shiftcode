@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import { Message } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -10,6 +11,7 @@ import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -30,14 +32,17 @@ import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
 import { modelTools } from "../tool/model-policy.js"
+import { ToolProfile } from "../tool/profile.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
+import { EditConstraint } from "./edit-constraint.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { MAX_STEPS_PROMPT } from "./runner/max-steps.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
@@ -90,6 +95,44 @@ export interface Interface {
   readonly request: SessionModelRequest.Interface
 }
 
+/**
+ * shiftcode: the primary model request for the next step of a loaded context. The runner and the warm-up of an
+ * existing Session both build it here, so the warm-up sends the same prefix as the step that follows it.
+ */
+export const primaryRequest = (
+  request: SessionModelRequest.Interface,
+  loaded: Loaded,
+  options: {
+    readonly estimate: NonNullable<SessionModelRequest.Input["inputTokens"]>
+    readonly stepLimitReached?: boolean
+    readonly webSocket?: "session"
+    readonly editFiles?: SessionModelRequest.Input["editFiles"]
+  },
+) => {
+  const transcript = SessionModelRequest.baseTranscript({
+    agent: loaded.agent.info,
+    model: loaded.model,
+    tools: loaded.tools,
+    initial: loaded.initial,
+    messages: loaded.messages,
+  })
+  return request.primary({
+    session: loaded.session,
+    agent: loaded.agent.id,
+    model: loaded.model,
+    tools: loaded.tools,
+    system: transcript.system,
+    messages: options.stepLimitReached
+      ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+      : transcript.messages,
+    // Keep tool definitions on the final Step to preserve the provider's cached prefix.
+    toolChoice: options.stepLimitReached ? "none" : undefined,
+    webSocket: options.webSocket,
+    inputTokens: options.estimate,
+    ...(options.editFiles ? { editFiles: options.editFiles } : {}),
+  })
+}
+
 /** Location-scoped model-context loader for durable Session Steps. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionContext") {}
 
@@ -104,6 +147,7 @@ const layer = Layer.effect(
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -179,19 +223,20 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents] = yield* Effect.all(
+      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents, editConstraint] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
           flags.enabled("full_codemode"),
           flags.enabled("opencode_api"),
           flags.enabled("codemode_agents"),
+          flags.enabled("edit_constraint"),
         ],
         { concurrency: "unbounded" },
       )
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const tools = yield* registry.snapshot(policy, {
+      const snapshot = yield* registry.snapshot(policy, {
         services,
         api: Context.make(CodeModeApi.Service, opencodeApi ? api : CodeModeApi.disabled).pipe(
           Context.add(Location.Service, location),
@@ -202,8 +247,11 @@ const layer = Layer.effect(
           model: policyModel,
           websearch: hasWebSearch,
           fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
+          editConstraint: editConstraint && policyModel?.providerID === EditConstraint.providerID,
         }),
       })
+      const profile = ToolProfile.get(Config.latest(yield* config.entries(), "experimental")?.tool_profile)
+      const tools = profile ? { ...snapshot, profile } : snapshot
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -287,6 +335,7 @@ export const node = makeLocationNode({
     App.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    Config.node,
     Model.node,
     Database.node,
     Environment.node,

@@ -9,7 +9,19 @@ import {
   stripAnsiSequences,
   type KeyEvent,
 } from "@opentui/core"
-import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  onMount,
+  createSignal,
+  onCleanup,
+  on,
+  untrack,
+  Show,
+  Switch,
+  Match,
+  For,
+} from "solid-js"
 import path from "path"
 import { useLocal } from "../../context/local"
 import { useTheme, useThemes } from "../../context/theme"
@@ -71,6 +83,9 @@ import { directoryRecentValue } from "../../prompt/directory-completion"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
+import { createWarmupScheduler } from "./warmup"
+import { Warmup } from "../../warmup"
+import { useTuiApp } from "../../context/runtime"
 import { usePromptProgress } from "./prompt-progress"
 import { limitLabel, useUsageLimits } from "../usage"
 
@@ -213,6 +228,7 @@ export function Prompt(props: PromptProps) {
   const dialog = useDialog()
   const toast = useToast()
   const status = createMemo(() => data.session.status(props.sessionID ?? ""))
+  const tuiApp = useTuiApp()
   // shiftcode: tokens read, percent and time left while a local server reads the prompt.
   const promptProgress = usePromptProgress(() => props.sessionID)
   const [promptProgressWidth, setPromptProgressWidth] = createSignal(0)
@@ -1156,6 +1172,55 @@ export function Prompt(props: PromptProps) {
   }))
 
   let submitting = false
+  // The composer text with tracked pastes expanded: what a submit sends, and what a warm-up sends as its draft.
+  function expandedText() {
+    return expandTrackedPastedText(
+      store.prompt.text,
+      input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
+        const ref = store.extmarkToPart.get(extmark.id)
+        if (ref?.type !== "pasted") return []
+        const part = store.prompt.pasted[ref.index]
+        if (!part) return []
+        return [{ start: extmark.start, end: extmark.end, text: part.text }]
+      }),
+      renderer.widthMethod,
+    )
+  }
+
+  // shiftcode: prompt warm-up of this session. While it is idle on the composer's agent and model, ask the server to
+  // send the next request's prompt (history plus the draft) to a local model server ahead of the submit.
+  if (props.sessionID && Warmup.enabled({ channel: tuiApp.channel, setting: config.warmup })) {
+    const sessionID = props.sessionID
+    // Started inside the promise chain, so a server without the route only fails that promise.
+    const warmup = createWarmupScheduler((draft) =>
+      Promise.resolve().then(() => client.api.experimental.session.warmup({ sessionID, draft })),
+    )
+    onCleanup(warmup.dispose)
+    createEffect(() => {
+      const session = data.session.get(sessionID)
+      const selection = local.model.selection()
+      const agent = local.agent.current()
+      const model = selection && `${selection.providerID}/${selection.modelID}:${selection.variant ?? ""}`
+      // The server warms the session's committed agent and model; a different selection is committed at submit.
+      const committed =
+        session !== undefined &&
+        (session.agent === undefined || session.agent === agent?.id) &&
+        (session.model === undefined ||
+          (session.model.providerID === selection?.providerID &&
+            session.model.id === selection.modelID &&
+            (session.model.variant ?? undefined) === (selection.variant ?? undefined)))
+      warmup.setActive(status() === "idle" && committed, model)
+    })
+    createEffect(() => {
+      const text = store.prompt.text
+      // A paste registers its text after inserting its placeholder.
+      void store.prompt.pasted.length
+      // Shell commands and slash commands do not send the text as a user message.
+      if (store.mode === "shell" || text.startsWith("/")) return warmup.setDraft("")
+      warmup.setDraft(input && !input.isDestroyed ? untrack(expandedText) : text)
+    })
+  }
+
   async function submit(delivery: SessionInbox.Delivery = "steer") {
     if (disabled()) return false
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
@@ -1187,17 +1252,7 @@ export function Prompt(props: PromptProps) {
     if (!trimmed && (!props.sessionID || store.mode === "shell" || delivery === "queue"))
       return delivery === "steer" ? (await props.onEmptySubmit?.()) === true : false
     const exitWord = trimmed === "exit" || trimmed === "quit" || trimmed === ":q"
-    const inputText = expandTrackedPastedText(
-      store.prompt.text,
-      input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
-        const ref = store.extmarkToPart.get(extmark.id)
-        if (ref?.type !== "pasted") return []
-        const part = store.prompt.pasted[ref.index]
-        if (!part) return []
-        return [{ start: extmark.start, end: extmark.end, text: part.text }]
-      }),
-      renderer.widthMethod,
-    )
+    const inputText = expandedText()
     const slash = argumentSlash(inputText, keymapCommands())
     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
       toast.show({ message: "This prompt cannot be queued", variant: "warning" })

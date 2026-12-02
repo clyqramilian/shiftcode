@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -45,6 +46,7 @@ const readToolNode = makeLocationNode({
   name: "test/read-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(ReadTool.Plugin)),
   deps: [
+    App.node,
     Tool.node,
     FileAccess.node,
     Image.node,

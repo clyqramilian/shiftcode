@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
@@ -77,6 +78,7 @@ const toolPlugins = makeLocationNode({
     ),
   ),
   deps: [
+    App.node,
     Agent.node,
     Config.node,
     Environment.node,

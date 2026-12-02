@@ -557,8 +557,13 @@ export type ExperimentalSessionWarmupInput = {
   readonly location?: Location.PublicRef | undefined
   readonly agent?: Agent.ID | undefined
   readonly model?: Model.Ref | undefined
+  readonly sessionID?: Session.ID | undefined
+  readonly draft?: string | undefined
 }
-export type ExperimentalSessionWarmupOutput = { readonly started: boolean }
+export type ExperimentalSessionWarmupOutput = {
+  readonly started: boolean
+  readonly reason?: "busy" | "remote" | undefined
+}
 export type ExperimentalSessionWarmupOperation<E = never> = (
   input?: ExperimentalSessionWarmupInput,
 ) => Effect.Effect<ExperimentalSessionWarmupOutput, E>
@@ -1042,6 +1047,15 @@ export type ExperimentalSessionLogOutput =
               readonly reasoning: number
               readonly cache: { readonly read: number; readonly write: number }
             }
+            readonly timings?:
+              | {
+                  readonly promptTokens: number
+                  readonly promptMs: number
+                  readonly cachedTokens?: number | undefined
+                  readonly generatedTokens: number
+                  readonly generationMs: number
+                }
+              | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
           }
@@ -2756,6 +2770,20 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
+export type ExperimentalEgressListInput = { readonly sessionID: Session.ID }
+export type ExperimentalEgressListOutput = ReadonlyArray<{
+  readonly time: number
+  readonly sessionID: Session.ID
+  readonly host: string
+  readonly scope: "external" | "lan"
+  readonly purpose: "model" | "compaction" | "title" | "generate" | "webfetch" | "websearch" | "claude_code" | "mcp"
+  readonly detail?: string | undefined
+  readonly tokens?: number | undefined
+}>
+export type ExperimentalEgressListOperation<E = never> = (
+  input: ExperimentalEgressListInput,
+) => Effect.Effect<ExperimentalEgressListOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2816,6 +2844,7 @@ export interface ExperimentalApi<E = never> {
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
   }
+  readonly egress: { readonly list: ExperimentalEgressListOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
