@@ -1,0 +1,60 @@
+name: release-shiftcode-windows
+
+# Builds the Windows x64 binary of shiftcode and attaches it to the GitHub release for a shiftcode-v<version> tag,
+# next to the macOS archive. The release is created if it does not exist yet. Run it by hand for an existing tag
+# with `gh workflow run release-shiftcode-windows.yml -f tag=shiftcode-v0.3.0`.
+on:
+  push:
+    tags: ["shiftcode-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, for example shiftcode-v0.3.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#shiftcode-v}"
+          bun install --frozen-lockfile
+          cd packages/cli
+          OPENCODE_CHANNEL=shiftcode OPENCODE_VERSION="$version" bun run build --single --skip-web-ui
+          test -f dist/cli-windows-x64/bin/shiftcode.exe
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = $env:TAG -replace '^shiftcode-v', ''
+          $name = "shiftcode-$version-windows-x64.zip"
+          Compress-Archive -Path packages/cli/dist/cli-windows-x64/bin/shiftcode.exe -DestinationPath $name
+          $hash = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -Encoding ascii -NoNewline "$name.sha256"
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $version = $env:TAG -replace '^shiftcode-v', ''
+          $reported = (packages/cli/dist/cli-windows-x64/bin/shiftcode.exe --version).Trim()
+          if (-not $reported.Contains($version)) { throw "shiftcode --version printed '$reported', expected it to contain '$version'" }
+      - name: Upload to the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "shiftcode ${TAG#shiftcode-v}"
+          gh release upload "$TAG" shiftcode-*-windows-x64.zip shiftcode-*-windows-x64.zip.sha256 --clobber

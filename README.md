@@ -36,8 +36,11 @@ opencode's updater would install opencode over it.
 
 ### Windows
 
-shiftcode runs on Windows (x64 and ARM64) without MoEShift, which is macOS-only. There is no release binary or
-package yet, so build it from source. This needs [Bun](https://bun.sh) 1.4.4 or newer and Git, and runs in PowerShell:
+shiftcode runs on Windows (x64 and ARM64) without MoEShift, which is macOS-only. Releases after 0.3.0 carry
+a `shiftcode-<version>-windows-x64.zip` with `shiftcode.exe`, plus a `.sha256` file, on the
+[releases page](https://github.com/clyqramilian/shiftcode/releases): unzip it and put `shiftcode.exe` on your `PATH`.
+There is no installer or package-manager entry, and no ARM64 binary, so build from source for those. Building needs
+[Bun](https://bun.sh) 1.4.4 or newer and Git, and runs in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File script\shiftcode\install.ps1
