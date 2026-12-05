@@ -34,6 +34,26 @@ This builds `packages/cli/dist/cli-darwin-arm64/bin/shiftcode` with the `shiftco
 links it as `~/.local/bin/shiftcode`. Run it again after pulling changes. `shiftcode upgrade` does nothing:
 opencode's updater would install opencode over it.
 
+### Windows
+
+shiftcode runs on Windows (x64 and ARM64) without MoEShift, which is macOS-only. There is no release binary or
+package yet, so build it from source. This needs [Bun](https://bun.sh) 1.4.4 or newer and Git, and runs in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File script\shiftcode\install.ps1
+```
+
+This builds `packages\cli\dist\cli-windows-x64\bin\shiftcode.exe` with the `shiftcode` release channel, copies it to
+`%LOCALAPPDATA%\Programs\shiftcode`, and adds that directory to your user `PATH` (open a new terminal afterwards).
+Run it again after pulling changes.
+
+On Windows shiftcode does not look for MoEShift's config, offers no `moeshift/` models and has no "Start MoEShift"
+command. Point it at another model server in `%USERPROFILE%\.config\shiftcode\shiftcode.json`, such as
+[LM Studio](https://lmstudio.ai) (`autostart.lmstudio` can start it with shiftcode), llama.cpp's `llama-server`, or a
+cloud provider. The loopback behaviour below (no header timeout, warm-up, prompt progress) applies to any server on
+`127.0.0.1` or `localhost`. Without a configured `model`, shiftcode picks its default as opencode does, which can be a
+cloud model, so set `model` before the first prompt if the project must not leave your machine.
+
 ### Versions
 
 shiftcode has its own version numbers, tagged `shiftcode-v<version>`. 0.1.0 through 0.3.0 are based on opencode

@@ -35,13 +35,19 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(File))
 /** `$XDG_CONFIG_HOME/moeshift/config.json`, else `~/.config/moeshift/config.json`, as MoEShift reads it. */
 export const configPath = () => path.join(path.dirname(Global.Path.config), "moeshift", "config.json")
 
-export function make(file = configPath(), interval: Duration.Input = "30 seconds") {
+export function make(
+  file = configPath(),
+  interval: Duration.Input = "30 seconds",
+  platform: NodeJS.Platform = process.platform,
+) {
   return define({
     id: "shiftcode.provider.moeshift",
     effect: Effect.fn(function* (ctx) {
       const app = yield* App.Service
       // Tests and dev runs keep opencode's providers.
       if (!App.shiftcodeDefaults(app)) return
+      // MoEShift doesn't run on Windows: shiftcode there uses the providers in its config, such as LM Studio.
+      if (platform === "win32") return
       // The file and the server live on this machine, not on a remote environment's.
       const environment = yield* Effect.serviceOption(Environment.Service)
       if (Option.isSome(environment) && !environment.value.local) return

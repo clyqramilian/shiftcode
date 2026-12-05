@@ -22,10 +22,10 @@ const providerID = Provider.ID.make("moeshift")
 // A shiftcode release build; tests otherwise run on another channel.
 const release = App.make({ channel: "shiftcode" })
 
-const addPlugin = Effect.fn(function* (file: string, app = release) {
+const addPlugin = Effect.fn(function* (file: string, app = release, platform?: NodeJS.Platform) {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* make(file).effect(host).pipe(Effect.provideService(App.Service, app))
+  yield* make(file, undefined, platform).effect(host).pipe(Effect.provideService(App.Service, app))
 })
 
 const writeConfig = (dir: string, content: unknown) =>
@@ -101,6 +101,15 @@ describe("MoEShiftPlugin", () => {
       const providers = yield* Provider.Service
       const dir = yield* tmpdirScoped()
       yield* addPlugin(yield* writeConfig(dir.path, moeshiftConfig), App.make({ channel: "local" }))
+      expect(yield* providers.get(providerID)).toBeUndefined()
+    }),
+  )
+
+  it.effect("offers no MoEShift provider on Windows", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const dir = yield* tmpdirScoped()
+      yield* addPlugin(yield* writeConfig(dir.path, moeshiftConfig), release, "win32")
       expect(yield* providers.get(providerID)).toBeUndefined()
     }),
   )

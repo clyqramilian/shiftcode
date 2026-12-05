@@ -18,6 +18,10 @@ export type Server = {
   readonly args: readonly string[]
 }
 
+/** MoEShift isn't available on Windows, so its server is neither offered nor started there. */
+export const available = (key: keyof Settings, platform: NodeJS.Platform = process.platform) =>
+  key !== "moeshift" || platform !== "win32"
+
 export const servers = {
   lmstudio: {
     name: "LM Studio",
@@ -42,15 +46,21 @@ export async function answers(url: string) {
   }
 }
 
-function executable(candidates: readonly string[]) {
+// Windows finds `lms` as `lms.exe` or `lms.cmd`; the others are tried in PATHEXT order.
+const extensions = (platform: NodeJS.Platform = process.platform) =>
+  platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".EXE;.CMD;.BAT").toLowerCase().split(";").filter(Boolean)] : [""]
+
+export function executable(candidates: readonly string[]) {
+  const exists = (full: string) => extensions().map((extension) => full + extension).find((item) => fs.existsSync(item))
   for (const candidate of candidates) {
-    if (candidate.includes(path.sep)) {
-      if (fs.existsSync(candidate)) return candidate
+    if (candidate.includes(path.sep) || candidate.includes("/")) {
+      const found = exists(candidate)
+      if (found) return found
       continue
     }
     for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
-      const full = path.join(directory, candidate)
-      if (directory && fs.existsSync(full)) return full
+      const found = directory ? exists(path.join(directory, candidate)) : undefined
+      if (found) return found
     }
   }
 }
@@ -72,7 +82,7 @@ async function ensure(key: keyof Settings): Promise<Outcome> {
   try {
     fs.mkdirSync(path.dirname(log), { recursive: true })
     const out = fs.openSync(log, "a")
-    const child = spawn(command, [...server.args], { detached: true, stdio: ["ignore", out, out] })
+    const child = spawn(command, [...server.args], { detached: true, windowsHide: true, stdio: ["ignore", out, out] })
     fs.closeSync(out)
     return await new Promise<Outcome>((resolve) => {
       child.once("error", (error) => resolve({ type: "failed", server, message: error.message }))
@@ -88,6 +98,6 @@ async function ensure(key: keyof Settings): Promise<Outcome> {
 
 /** Starts every enabled server that does not already answer. */
 export function start(settings: Settings | undefined) {
-  const keys = (Object.keys(servers) as Array<keyof Settings>).filter((key) => settings?.[key])
+  const keys = (Object.keys(servers) as Array<keyof Settings>).filter((key) => settings?.[key] && available(key))
   return Promise.all(keys.map(ensure))
 }

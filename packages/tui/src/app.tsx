@@ -1359,7 +1359,7 @@ function App() {
           dialog.clear()
         },
       },
-      ...(["lmstudio", "moeshift"] as const).map((key) => ({
+      ...(["lmstudio", "moeshift"] as const).filter((key) => Autostart.available(key)).map((key) => ({
         name: `app.toggle.autostart.${key}`,
         title: `${config.data.autostart?.[key] ? "Don't start" : "Start"} ${Autostart.servers[key].name} with shiftcode`,
         category: "System",

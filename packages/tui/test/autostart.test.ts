@@ -15,3 +15,10 @@ test("probes the default local ports", () => {
 test("logs each server under the state directory", () => {
   expect(path.basename(Autostart.logPath("moeshift"))).toBe("moeshift.log")
 })
+
+test("offers MoEShift everywhere but Windows", () => {
+  expect(Autostart.available("moeshift", "darwin")).toBe(true)
+  expect(Autostart.available("moeshift", "linux")).toBe(true)
+  expect(Autostart.available("moeshift", "win32")).toBe(false)
+  expect(Autostart.available("lmstudio", "win32")).toBe(true)
+})
