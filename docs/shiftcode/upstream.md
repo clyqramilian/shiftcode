@@ -43,7 +43,7 @@ request field and exact-substring edit constraint, and the documentation.
 
 ## Left out
 
-Engine-independent, still in the `shiftcode` branch and the `shiftcode-v0.3.0` tag, and not needed for this version's goals:
+Engine-independent, still in the `shiftcode-v0.3.0` tag, and not needed for this version's goals:
 
 | Feature                         | Size                      | Reason                                                                                        |
 | ------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------- |
