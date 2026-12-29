@@ -7,6 +7,8 @@
 
 OpenCode's interface, a lean agent, any inference runtime.
 
+**[shiftcode.clyqra.com](https://shiftcode.clyqra.com)**
+
 ShiftCode is a fork of [OpenCode](https://github.com/anomalyco/opencode) for coding with models you run yourself. You get
 OpenCode's terminal interface, sessions, permissions, themes, keybindings, plugins, MCP and Code Mode. The agent
 underneath sends the model far less, because on your own hardware you wait for every token it has to read.
