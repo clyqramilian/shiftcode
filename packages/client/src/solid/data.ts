@@ -1346,6 +1346,8 @@ export function createData(config: CreateDataInput) {
           assistant.native = event.data.native
           assistant.cost = event.data.cost
           assistant.tokens = event.data.tokens
+          // shiftcode: see TokenUsage.Timings.
+          assistant.timings = event.data.timings
           if (event.data.snapshot) assistant.snapshot = { ...assistant.snapshot, end: event.data.snapshot }
         })
         return

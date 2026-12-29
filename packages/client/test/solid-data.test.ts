@@ -2295,6 +2295,14 @@ function stream() {
   }
 }
 
+test("a live step keeps the server's timings", () => {
+  using setup = stream()
+  const timings = { promptTokens: 300, promptMs: 2500, generatedTokens: 20, generationMs: 1000 }
+  setup.start()
+  setup.send("session.step.ended", { finish: "stop", rawFinish: "stop", cost: 0, tokens: session(0).tokens, timings })
+  expect(setup.assistant()).toMatchObject({ timings })
+})
+
 test.each(["text", "reasoning"] as const)("replaying a %s start preserves each block and its deltas", (kind) => {
   using setup = stream()
   setup.start()
