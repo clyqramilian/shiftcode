@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { LocalServer } from "./local-server"
+import { LocalServer } from "./local-server.js"
 
 test("tells this machine and its network from the internet", () => {
   for (const url of [
