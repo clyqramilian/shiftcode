@@ -413,6 +413,7 @@ export const make = Effect.gen(function* () {
               rawFinish: record.finish.rawFinish,
               native: record.finish.native,
               ...usage,
+              timings: record.finish.usage?.timings,
               snapshot,
               files,
             })

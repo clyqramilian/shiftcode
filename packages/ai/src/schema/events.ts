@@ -37,6 +37,16 @@ export const VideoMeter = Schema.Struct({
 }).annotate({ identifier: "AI.VideoMeter" })
 export type VideoMeter = Schema.Schema.Type<typeof VideoMeter>
 
+/** shiftcode: a server's own measurements of one request, from llama.cpp's `timings`. */
+export const ServerTimings = Schema.Struct({
+  /** Prompt tokens the server processed, without those it reused from its cache. */
+  promptTokens: Schema.Number,
+  promptMs: Schema.Number,
+  generatedTokens: Schema.Number,
+  generationMs: Schema.Number,
+}).annotate({ identifier: "AI.ServerTimings" })
+export type ServerTimings = Schema.Schema.Type<typeof ServerTimings>
+
 /**
  * Token usage reported by an LLM provider.
  *
@@ -118,6 +128,8 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * when the host reported nothing. Absent when neither is known.
    */
   cost: Schema.optional(Schema.Struct({ usd: Schema.Number, source: Schema.Literals(["provider", "estimate"]) })),
+  /** shiftcode: prefill and generation as the server measured them (llama.cpp `timings`). Only local servers send it. */
+  timings: Schema.optional(ServerTimings),
   native: Schema.optional(NativeMetadata),
 }) {
   /**
@@ -300,6 +312,19 @@ export const RawEvent = Schema.Struct({
 }).annotate({ identifier: "AI.Event.Raw" })
 export type RawEvent = Schema.Schema.Type<typeof RawEvent>
 
+/**
+ * shiftcode: how far a server has read the prompt, from llama.cpp's `prompt_progress`, which it streams when the
+ * request sets `return_progress`. Counts include `cache`, the tokens reused from its cache. It carries no output.
+ */
+export const PromptProgressEvent = Schema.Struct({
+  type: Schema.tag("prompt-progress"),
+  total: Schema.Number,
+  cache: Schema.Number,
+  processed: Schema.Number,
+  timeMs: Schema.Number,
+}).annotate({ identifier: "AI.Event.PromptProgress" })
+export type PromptProgressEvent = Schema.Schema.Type<typeof PromptProgressEvent>
+
 const streamEventTagged = Schema.Union([
   CompactionPart,
   StepStartEvent,
@@ -319,6 +344,7 @@ const streamEventTagged = Schema.Union([
   StepFinishEvent,
   FinishEvent,
   RawEvent,
+  PromptProgressEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
 
 type WithID<Event extends { readonly id: unknown }, ID> = Omit<Event, "type" | "id"> & { readonly id: ID | string }
@@ -383,6 +409,7 @@ export const StreamEvent = Object.assign(streamEventTagged, {
       usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
   raw: RawEvent.make,
+  promptProgress: PromptProgressEvent.make,
 })
 export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
 
@@ -487,7 +514,7 @@ const toolResultContent = (event: ToolResultEvent): AssistantPart =>
   })
 
 const reduceResponseState = (state: ResponseState, event: StreamEvent): ResponseState => {
-  if (event.type === "raw") return state
+  if (event.type === "raw" || event.type === "prompt-progress") return state
   if (event.type !== "step-start") state.output = true
   if (event.type === "finish") {
     if (event.usage !== undefined) state.usage = event.usage

@@ -137,6 +137,7 @@ type StreamEventFactoryKey =
   | "stepFinish"
   | "finish"
   | "raw"
+  | "promptProgress"
 
 export type StreamEventConstructors = {
   readonly [K in StreamEventFactoryKey]: PlainMake<(typeof StreamEvent)[K]>

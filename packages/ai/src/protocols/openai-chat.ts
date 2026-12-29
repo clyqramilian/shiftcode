@@ -291,6 +291,21 @@ export const OpenAIChatEvent = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 export type OpenAIChatEvent = Schema.Schema.Type<typeof OpenAIChatEvent>
+
+// shiftcode: llama.cpp's extensions to the chat stream, which other local servers have adopted: `timings` beside the
+// finish reason, and `prompt_progress` on empty deltas while the prompt is read. A malformed one is ignored.
+const decodeTimings = Schema.decodeUnknownOption(
+  Schema.Struct({
+    prompt_n: Schema.Number,
+    prompt_ms: Schema.Number,
+    predicted_n: Schema.Number,
+    predicted_ms: Schema.Number,
+  }),
+)
+const decodeProgress = Schema.decodeUnknownOption(
+  Schema.Struct({ total: Schema.Number, cache: Schema.Number, processed: Schema.Number, time_ms: Schema.Number }),
+)
+
 const DONE = "[DONE]" as const
 const decodeOpenAIChatEventEffect = Schema.decodeUnknownEffect(OpenAIChatEvent)
 
@@ -1241,10 +1256,35 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     const choice = event.choices?.[0]
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
-    const usage =
+    const reported =
       mapUsage(event.usage, state.metadataKey, event) ??
       mapUsage(choice?.usage, state.metadataKey, event) ??
       state.usage
+    // shiftcode: timings can arrive in an earlier chunk than usage, so whichever comes second keeps the first.
+    const timings =
+      event.timings == null
+        ? state.usage?.timings
+        : Option.match(decodeTimings(event.timings), {
+            onNone: () => state.usage?.timings,
+            onSome: (value) => ({
+              promptTokens: value.prompt_n,
+              promptMs: value.prompt_ms,
+              generatedTokens: value.predicted_n,
+              generationMs: value.predicted_ms,
+            }),
+          })
+    const usage = timings ? new Usage({ ...reported, timings }) : reported
+    if (event.prompt_progress != null)
+      Option.map(decodeProgress(event.prompt_progress), (value) =>
+        events.push(
+          StreamEvent.promptProgress({
+            total: value.total,
+            cache: value.cache,
+            processed: value.processed,
+            timeMs: value.time_ms,
+          }),
+        ),
+      )
     const rawFinishReason = choice?.finish_reason
     const finish = rawFinishReason
       ? {

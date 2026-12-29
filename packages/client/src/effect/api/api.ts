@@ -1104,6 +1104,14 @@ export type ExperimentalSessionLogOutput =
               readonly reasoning: number
               readonly cache: { readonly read: number; readonly write: number }
             }
+            readonly timings?:
+              | {
+                  readonly promptTokens: number
+                  readonly promptMs: number
+                  readonly generatedTokens: number
+                  readonly generationMs: number
+                }
+              | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
           }
@@ -2290,6 +2298,7 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
+        | "session.step.progress"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"

@@ -283,6 +283,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
         draft.native = castDraft(event.data.native)
         draft.cost = event.data.cost
         draft.tokens = event.data.tokens
+        draft.timings = event.data.timings
         projectTerminalSnapshot(draft, event)
       })
     case "session.step.failed":

@@ -126,6 +126,13 @@ export type SessionStructuredError = {
   retryAfterMs?: number
 }
 
+export type TokenUsageTimings = {
+  promptTokens: number
+  promptMs: number
+  generatedTokens: number
+  generationMs: number
+}
+
 export type SessionInterruptResponse = { interrupted: boolean }
 
 export type FormID = string
@@ -1871,6 +1878,7 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost: MoneyUSD
     tokens: TokenUsageInfo
+    timings?: TokenUsageTimings
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -2177,6 +2185,22 @@ export type SessionUsageUpdated = {
   type: "session.usage.updated"
   location?: LocationRef
   data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
+}
+
+export type SessionStepProgress = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.step.progress"
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    total: number
+    cache: number
+    processed: number
+    time: number
+  }
 }
 
 export type SessionTextDelta = {
@@ -3375,6 +3399,7 @@ export type SessionMessageAssistant = {
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
+  timings?: TokenUsageTimings
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
 }
@@ -3577,6 +3602,7 @@ export type V2Event =
   | SessionStepStarted
   | SessionStepFirstToken
   | SessionStepStreamed
+  | SessionStepProgress
   | SessionStepEnded
   | SessionStepFailed
   | SessionTextStarted
@@ -5259,6 +5285,7 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
+        | "session.step.progress"
         | "session.step.ended"
         | "session.step.failed"
         | "session.text.started"

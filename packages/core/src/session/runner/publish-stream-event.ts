@@ -97,6 +97,9 @@ const hostedContent = (result: ToolResultValue): NonEmptyContent => {
   return [{ type: "text", text: stringify(result.value) }]
 }
 
+/** A server's progress figure as a non-negative integer. */
+const whole = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0)
+
 /**
  * Persist one step without executing tools or starting a continuation step.
  *
@@ -582,6 +585,19 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         })
         return
       }
+      // shiftcode: progress matters only until output starts. It does not start the assistant message itself, so a
+      // request that fails while the prompt is read retries as before.
+      case "prompt-progress":
+        if (firstTokenPublished) return
+        yield* bus.publish(SessionEvent.Step.Progress, {
+          sessionID: input.sessionID,
+          assistantMessageID,
+          total: whole(event.total),
+          cache: whole(event.cache),
+          processed: whole(event.processed),
+          time: whole(event.timeMs),
+        })
+        return
       case "finish":
         yield* startAssistant()
         yield* flushFragments()

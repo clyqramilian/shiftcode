@@ -369,6 +369,22 @@ export namespace Step {
   })
   export type Streamed = typeof Streamed.Type
 
+  /** shiftcode: how far a local server has read the step's prompt, before any output. Live only. */
+  export const Progress = Event.ephemeral({
+    type: "session.step.progress",
+    schema: {
+      ...Base,
+      assistantMessageID: SessionMessage.ID,
+      /** Token counts include `cache`, the tokens the server reused from its cache. */
+      total: NonNegativeInt,
+      cache: NonNegativeInt,
+      processed: NonNegativeInt,
+      /** Milliseconds since the server started reading the prompt. */
+      time: NonNegativeInt,
+    },
+  })
+  export type Progress = typeof Progress.Type
+
   export const Ended = Event.durable({
     type: "session.step.ended",
     ...options,
@@ -380,6 +396,7 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD,
       tokens: TokenUsage.Info,
+      timings: TokenUsage.Timings.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -708,6 +725,7 @@ export const Definitions = Event.inventory(
   Step.Started,
   Step.FirstToken,
   Step.Streamed,
+  Step.Progress,
   Step.Ended,
   Step.Failed,
   Text.Started,

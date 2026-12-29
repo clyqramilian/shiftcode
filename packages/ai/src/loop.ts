@@ -107,6 +107,8 @@ const COMBINE_USAGE: UsageCombine = {
   video: (total, step) => addFlow(total, step),
   experimental: (total, step) => addCounts(total, step),
   cost: (total, step) => addCost(total, step),
+  // shiftcode: measurements of one request.
+  timings: () => undefined,
   // Provider-native payloads are per-step, not additive across steps.
   native: () => undefined,
 }

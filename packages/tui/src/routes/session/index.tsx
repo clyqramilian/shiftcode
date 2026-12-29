@@ -50,6 +50,7 @@ import {
 } from "@opencode/client"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
+import { LocalTurn } from "../../util/local-turn"
 import { FilePath } from "../../ui/file-path"
 import {
   canonicalToolName,
@@ -2657,6 +2658,11 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const turn = () => ({ index: ctx.messageIndex(props.message.id), legacy: ctx.legacyTurns() })
   const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
   const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
+  // shiftcode: prefill, cache and first-token time from a local server; nothing for cloud providers.
+  const localTurn = createMemo(() => {
+    const measured = LocalTurn.measure(messages(), props.message, turn())
+    return measured && LocalTurn.format(measured, ctx.terminal.width)
+  })
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
@@ -2688,6 +2694,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           <Show when={duration() && (ctx.terminal.width < 28 || ctx.terminal.width >= 36)}>
             <span style={{ fg: theme.text.muted }}> · {Locale.duration(duration())}</span>
           </Show>
+          <Show when={localTurn()}>{(value) => <span style={{ fg: theme.text.muted }}> · {value()}</span>}</Show>
           <Show when={config.data.session.tps && tokensPerSecond()}>
             {(value) => <span style={{ fg: theme.text.muted }}> · {value().toFixed(1)} tok/s</span>}
           </Show>
