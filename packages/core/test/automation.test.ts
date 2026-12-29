@@ -327,7 +327,7 @@ const locations = makeGlobalNode({
             Layer.mock(Model.Service, {
               available: () => Effect.sync(() => availableModels),
             }),
-            Layer.mock(McpTool.Service, { flush: Effect.void }),
+            Layer.mock(McpTool.Service, { registered: () => [], flush: Effect.void }),
             Layer.mock(Plugin.Service, {
               awaitActivation: Effect.suspend(() => activationGate),
             }),

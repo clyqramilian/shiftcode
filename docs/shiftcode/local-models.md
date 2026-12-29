@@ -96,7 +96,7 @@ is small enough that they saved little.
 ## In T3 Code
 
 Add a second OpenCode provider and set its binary path to ShiftCode, leaving the server URL empty. T3 starts the server
-itself. ShiftCode reports its version as OpenCode's plus its own (`2.7.0+shiftcode.0.4.0`), because T3 and other clients
+itself. ShiftCode reports its version as OpenCode's plus its own (`2.7.0+shiftcode.0.4.0.1`), because T3 and other clients
 read OpenCode's version to choose a protocol.
 
 ## Memory and cloud models
@@ -124,15 +124,25 @@ private memory is the better guide. What remains is mostly the runtime and code 
 
 ## Agents and tools
 
-Core carries only its six tools. A top-level `allow` permission says what agents may do; it does not add tools to Core.
-To add one, say so for Core:
+Core carries its six tools and those of the MCP servers you connect. Each MCP tool's description and parameters are part of
+every request, so on a local model connect only servers you use, or deny tools you don't need:
+
+```json
+{ "permissions": [{ "action": "github_delete_*", "resource": "*", "effect": "deny" }] }
+```
+
+T3 Code connects a server with over 80 tools. Of those Core carries only the ones that delegate tasks and work with other
+threads and machines. To add another, name it for Core, for example `t3-code-*_html_render`.
+
+A top-level `allow` permission says what agents may do; it does not add other built-in tools to Core. To add one, say so
+for Core:
 
 ```json
 { "agents": { "core": { "permissions": [{ "action": "execute", "resource": "*", "effect": "allow" }] } } }
 ```
 
-`execute` is Code Mode, the way to MCP servers: the prompt lists their names, and the model searches for the tools it
-needs. `skill` adds the skills list, `subagent` delegation. Ask and deny rules always apply to every agent, Core included.
+`execute` is Code Mode. With it MCP tools leave the request: the prompt lists the servers' names, and the model searches
+for the tools it needs, which is smaller with many tools and harder for a small model. `skill` adds the skills list, `subagent` delegation. Ask and deny rules always apply to every agent, Core included.
 
 Switching between Build and Plan keeps the cached prompt. Switching between Core and Build changes the tool list, so the
 server reads the conversation again: choose when the session starts. `"default_agent": "build"` changes the default.

@@ -92,6 +92,7 @@ import { McpEventTools } from "../tool/plugin/mcp-events.js"
 import { McpResourceTools } from "../tool/plugin/mcp-resource.js"
 import { OpenCodeTools } from "../tool/plugin/opencode.js"
 import { QuestionTool } from "../tool/plugin/question.js"
+import { McpTool } from "../tool/mcp.js"
 import { HandoffTool } from "../tool/plugin/handoff.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
@@ -189,6 +190,7 @@ const nodes = [
   Machines.node,
   ModelsDev.node,
   Mcp.node,
+  McpTool.node,
   Npm.node,
   Permission.node,
   Form.node,

@@ -18,16 +18,20 @@ import { Provider } from "../provider.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionStuck } from "../session/stuck.js"
 import { SessionTitle } from "../session/title.js"
+import { McpTool } from "../tool/mcp.js"
 import { normalizeContent } from "../tool/runtime.js"
+import { Wildcard } from "../util/wildcard.js"
 import type { PluginInternal } from "./internal.js"
+import { ShiftCodeCore } from "./shiftcode-core.js"
 
-export const coreID = Agent.ID.make("core")
+export const coreID = ShiftCodeCore.id
 
 /** Actions Core may use. `write` and `patch` ask for `edit`; their own names keep them visible. */
 const CORE_ACTIONS = ["read", "edit", "write", "patch", "shell", "grep", "glob"]
 
 const CORE_PROMPT = `You are ShiftCode, a coding agent working in the user's project. Do the task with your tools, check the result by running it, then reply with a short summary.
 
+- Delegating a task, reaching another agent or machine, and using an online service each need a tool made for it, or a command the user named. If you have neither, your first reply says which tool is missing, with no tool calls. Don't search for another way in or for credentials.
 - Take as few steps as you can. One shell command can list files, print the small ones and run the tests; use grep and read for large files. Make independent tool calls together in one response.
 - Look at a file before you change it.
 - Use edit for changes to existing files and write only for new files or full rewrites. An edit's result shows the changed lines, so don't read the file again to check it.
@@ -93,25 +97,27 @@ const CORE_TOOLS: Record<string, { readonly description: string; readonly input:
   },
 }
 
-/** The Core agent: six file and shell tools and a short prompt, and the default for new sessions. */
+/** The Core agent: six file and shell tools, connected MCP tools and a short prompt. The default for new sessions. */
 export const Core = define({
   id: "shiftcode.core",
   effect: Effect.fn("ShiftCodePlugin.Core")(function* (ctx) {
     if (!App.shiftcode(yield* App.Service)) return
+    const mcp = yield* McpTool.Service
     yield* ctx.agent.transform((editor) => {
       editor.update(coreID, (item) => {
         item.name = Agent.Name.make("Core")
-        item.description = "Lean coding agent with file and shell tools only. Best for local models."
+        item.description = "Lean coding agent with file, shell and MCP tools. Best for local models."
         item.mode = "primary"
         item.system = CORE_PROMPT
         // What Build may do with these tools, no more: upstream's own rules, such as asking for `.env`, stay last.
         item.permissions = [
           { action: "*", resource: "*", effect: "deny" },
-          ...[...CORE_ACTIONS, "external_directory"].map((action) => ({
-            action,
-            resource: "*",
-            effect: "allow" as const,
-          })),
+          ...[
+            ...CORE_ACTIONS,
+            "external_directory",
+            // Connecting a server is the user's choice of its tools, as it is for Build.
+            ...mcp.registered().filter(ShiftCodeCore.carries).map(ShiftCodeCore.action),
+          ].map((action) => ({ action, resource: "*", effect: "allow" as const })),
           ...item.permissions.filter((rule) => rule.action !== "*"),
         ]
       })
@@ -132,8 +138,9 @@ export const Core = define({
           if (Permission.Policy.isActionDenied(policy, name)) delete event.tools[name]
         }
         // A session that allows everything, as T3 Code's full-access mode does, brings back the instructions for tools
-        // Core doesn't have: every skill's description and the Code Mode catalog.
-        event.system = event.system.map((part) => withoutUnusable(part, event.tools))
+        // Core doesn't have, such as every skill's description.
+        const names = new Set(mcp.registered().map(ShiftCodeCore.action))
+        event.system = event.system.map((part) => withoutUnusable(part, event.tools, names))
       }).pipe(Effect.catch(() => Effect.void))
     yield* ctx.session.hook("context", shorten)
     yield* ctx.session.hook("compaction", shorten)
@@ -143,13 +150,14 @@ export const Core = define({
 
 /**
  * Keeps top-level `permissions` from growing Core. A global `allow` says what agents may do, not that Core should carry
- * another tool in every request, so for Core it covers only the tools it already has. Ask and deny rules always apply,
- * and `agents.core.permissions` adds tools.
+ * another built-in tool in every request, so for Core it covers the tools it already has and MCP tools. Ask and deny
+ * rules always apply, and `agents.core.permissions` adds tools.
  */
 export const CoreScope = define({
   id: "shiftcode.core.scope",
   effect: Effect.fn("ShiftCodePlugin.CoreScope")(function* (ctx) {
     if (!App.shiftcode(yield* App.Service)) return
+    const mcp = yield* McpTool.Service
     const config = yield* Config.Service
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.agent.reload())
     yield* ctx.agent.transform((editor) => {
@@ -164,7 +172,13 @@ export const CoreScope = define({
         const boundary = core.permissions.length - own
         core.permissions = core.permissions.flatMap((rule, index) => {
           if (index >= boundary || rule.effect !== "allow" || inCore(rule.action)) return [rule]
-          return rule.action === "*" ? CORE_ACTIONS.map((action) => ({ ...rule, action })) : []
+          // Spelled out by tool, since a pattern that matches MCP tools can match built-in ones too.
+          const tools = mcp.registered()
+          return (
+            rule.action === "*"
+              ? [...CORE_ACTIONS, ...tools.filter(ShiftCodeCore.carries).map(ShiftCodeCore.action)]
+              : tools.map(ShiftCodeCore.action).filter((name) => Wildcard.match(name, rule.action))
+          ).map((action) => ({ ...rule, action }))
         })
       })
     })
@@ -355,14 +369,19 @@ const GUIDES: Record<string, string> = {
   "core/codemode": "execute",
   "core/codemode-file": "execute",
   "core/codemode-agents": "execute",
-  "core/mcp-guidance": "execute",
 }
 
 /** The instructions part without the sources whose tool the request doesn't offer. */
-function withoutUnusable(part: SessionContext["system"][number], tools: SessionContext["tools"]) {
+function withoutUnusable(
+  part: SessionContext["system"][number],
+  tools: SessionContext["tools"],
+  mcp: ReadonlySet<string>,
+) {
   const sources = Option.getOrUndefined(decodeSources(part.metadata))?.experimental.instructions
   if (!sources) return part
   const kept = sources.filter((source) => {
+    if (source.key === "core/mcp-guidance")
+      return tools.execute !== undefined || Object.keys(tools).some((name) => mcp.has(name))
     const tool = GUIDES[source.key]
     return tool === undefined || tools[tool] !== undefined
   })

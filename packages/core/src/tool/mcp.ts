@@ -7,6 +7,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
+import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 
@@ -40,6 +41,8 @@ export interface Interface {
    * finish, then bring the registry up to date without waiting for the debounced reload.
    */
   readonly flush: Effect.Effect<void>
+  /** shiftcode: the MCP tools in the registry. Agents rebuild when it changes, so their transforms can read it. */
+  readonly registered: () => ReadonlyArray<Mcp.Tool>
   /**
    * Experimental: reads a resource for an MCP App's view in a Session. A view reads its server's `ui://` resources
    * freely; any other resource asks as `opencode_read_mcp_resource` does.
@@ -67,6 +70,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const mcp = yield* Mcp.Service
+    const agents = yield* Agent.Service
     const tools = yield* Tool.Service
     const bus = yield* Bus.Service
     const permission = yield* Permission.Service
@@ -182,6 +186,7 @@ export const layer = Layer.effect(
               })
             }
           })
+          yield* agents.reload()
         }),
       )
       .pipe(Effect.forkScoped)
@@ -189,6 +194,7 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         discovered = yield* mcp.tools()
         yield* tools.reload()
+        yield* agents.reload()
       }),
     )
 
@@ -222,6 +228,7 @@ export const layer = Layer.effect(
     const enabled = apps ? Effect.void : Effect.fail(refuse("MCP Apps are not enabled"))
 
     return Service.of({
+      registered: () => discovered,
       appResource: Effect.fn("McpTool.appResource")(function* (input) {
         yield* enabled
         if (!input.uri.startsWith("ui://"))
@@ -313,5 +320,5 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node, Flag.node],
+  deps: [Agent.node, Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node, Flag.node],
 })

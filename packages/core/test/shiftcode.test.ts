@@ -13,6 +13,8 @@ import { Provider } from "@opencode/core/provider"
 import { Model } from "@opencode/core/model"
 import { Session } from "@opencode/core/session"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { McpTool } from "@opencode/core/tool/mcp"
+import { Mcp } from "@opencode/core/mcp/index"
 import { SessionMessage } from "@opencode/core/session/message"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/effect/provider"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
@@ -33,7 +35,15 @@ const document = (info: unknown) => new Document({ type: "document", info: decod
 const noHook = () => Effect.succeed({ dispose: Effect.void })
 const sessionID = Session.ID.make("ses_shiftcode")
 
-const load = Effect.fnUntraced(function* (channel: string, ...documents: Document[]) {
+const load = (channel: string, ...documents: Document[]) => loadWith(() => [], channel, ...documents)
+
+/** `tools` is read on every rebuild of the agents, as the MCP registry is. */
+const loadWith = Effect.fnUntraced(function* (
+  tools: () => ReadonlyArray<Pick<Mcp.Tool, "server" | "name">>,
+  channel: string,
+  ...documents: Document[]
+) {
+  const mcp = Effect.provide(Layer.mock(McpTool.Service, { registered: () => tools() as ReadonlyArray<Mcp.Tool> }))
   const agents = yield* Agent.Service
   const hooks = new Map<string, (event: SessionHooks["context"]) => Effect.Effect<void>>()
   const base = host({ agent: agentHost(agents) })
@@ -48,12 +58,16 @@ const load = Effect.fnUntraced(function* (channel: string, ...documents: Documen
     },
   })
   yield* AgentPlugin.Plugin.effect(context)
-  yield* ShiftCodePlugin.Core.effect(context).pipe(app(channel)) as Effect.Effect<void>
+  yield* ShiftCodePlugin.Core.effect(context).pipe(app(channel), mcp) as Effect.Effect<void>
   yield* PlanPlugin.Plugin.effect(context)
   const config = Config.testLayer(documents)
   yield* Effect.gen(function* () {
     yield* ConfigAgentPlugin.Plugin.effect(context)
-    yield* ShiftCodePlugin.CoreScope.effect(context).pipe(app(channel)) as Effect.Effect<void, never, Config.Service>
+    yield* ShiftCodePlugin.CoreScope.effect(context).pipe(app(channel), mcp) as Effect.Effect<
+      void,
+      never,
+      Config.Service
+    >
   }).pipe(Effect.provide(config))
   return { agents, hooks }
 })
@@ -112,6 +126,42 @@ describe("Core agent", () => {
       expect(effect(core, "shell", "git push origin")).toBe("deny")
       expect(effect(core, "edit", "bun.lock")).toBe("ask")
       expect(denied(yield* agents.get(Agent.defaultID), "subagent")).toBe(false)
+    }),
+  )
+
+  it.effect("follows the MCP registry, and applies the rules that name its tools", () =>
+    Effect.gen(function* () {
+      const tool = (server: string, name: string) => ({ server: Mcp.ServerName.make(server), name })
+      const rule = (action: string, effect: string) => ({ action, resource: "*", effect })
+      const connected: ReturnType<typeof tool>[] = []
+      const allowed = Effect.fnUntraced(function* (permissions: ReadonlyArray<ReturnType<typeof rule>>) {
+        connected.length = 0
+        const { agents } = yield* loadWith(() => connected, "shiftcode", document({ permissions }))
+        // Servers connect after the plugins load.
+        yield* agents.get(ShiftCodePlugin.coreID)
+        connected.push(
+          tool("github", "worktree_create"),
+          tool("github", "secret"),
+          tool("t3-code-0f3a", "delegate_task"),
+          tool("t3-code-0f3a", "html_render"),
+        )
+        yield* agents.reload()
+        const core = yield* agents.get(ShiftCodePlugin.coreID)
+        expect(rest.filter((action) => !denied(core, action))).toEqual([])
+        return connected.map((item) => McpTool.name(item.server, item.name)).filter((action) => !denied(core, action))
+      }, Effect.scoped)
+      const both = ["github_worktree_create", "github_secret"]
+      const delegate = "t3-code-0f3a_delegate_task"
+
+      expect(yield* allowed([])).toEqual([...both, delegate])
+      expect(yield* allowed([rule("*", "allow"), rule("github_secret", "deny")])).toEqual([both[0], delegate])
+      expect(yield* allowed([rule("github_*", "deny"), rule("*", "allow")])).toEqual([...both, delegate])
+      expect(yield* allowed([rule("t3-code-*", "allow")])).toEqual([...both, delegate, "t3-code-0f3a_html_render"])
+      // Also matches the built-in opencode_worktree_create, which stays out.
+      expect(yield* allowed([rule("github_*", "deny"), rule("*_worktree_create", "allow")])).toEqual([
+        both[0],
+        delegate,
+      ])
     }),
   )
 
