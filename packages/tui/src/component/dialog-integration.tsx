@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
@@ -15,7 +16,7 @@ import {
   type LocationRef,
 } from "@opencode/client"
 import { openUrl } from "@opencode/util/open"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useNewDesigns } from "../config"
 import { useClipboard } from "../context/clipboard"
@@ -198,10 +199,28 @@ export function DialogIntegration(
     })
   })
 
+  // shiftcode: the catalog behind most cloud providers is off by default, so say how to turn it on.
+  const client = useClient()
+  const [catalogOff] = createResource(
+    () => Product.shiftcode && location,
+    (location) =>
+      client.api.plugin
+        .list({ location })
+        .then((result) => !result.data.some((plugin) => plugin.id === "opencode.models.dev"))
+        .catch(() => false),
+  )
+
   return (
     <DialogSelect
       title="Connect an integration"
       options={options()}
+      footer={
+        catalogOff() ? (
+          <text fg={theme.text.muted} wrapMode="word">
+            Cloud models are off. To list them, set "plugins": ["opencode.models.dev"] in shiftcode.json.
+          </text>
+        ) : undefined
+      }
       emptyView={
         <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
           <text fg={theme.text.muted}>No integrations available</text>

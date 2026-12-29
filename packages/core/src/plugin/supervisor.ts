@@ -25,7 +25,9 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   const matches = (selector: string, target: string) =>
     selector === "*" || (selector.endsWith(".*") ? target.startsWith(selector.slice(0, -1)) : selector === target)
   const definitions = [...pre, ...post]
-  const enabled = new Set(definitions.map((plugin) => plugin.id))
+  const enabled = new Set(
+    definitions.map((plugin) => plugin.id).filter((id) => !PluginInternal.optIn.has(id)),
+  )
   const packages = new Map<string, Plugin.Generation>()
   const pending = new Set<string>()
   const failures = new Map<string, Plugin.Failure>()

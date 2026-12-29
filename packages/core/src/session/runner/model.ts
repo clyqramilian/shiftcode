@@ -1,5 +1,6 @@
 export * as SessionRunnerModel from "./model.js"
 
+import { Product } from "@opencode/util/product"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Model as AIModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
@@ -13,6 +14,11 @@ import { PluginHooks } from "../../plugin/hooks.js"
 import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
+
+// shiftcode: the cloud catalog is off by default; see `PluginInternal.optIn`.
+const CLOUD_HINT = Product.shiftcode
+  ? '. Cloud models are listed only with "plugins": ["opencode.models.dev"] in shiftcode.json.'
+  : ""
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
@@ -32,7 +38,7 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use google-vertex/${this.modelID} instead.`
-    return `Model unavailable: ${this.providerID}/${this.modelID}`
+    return `Model unavailable: ${this.providerID}/${this.modelID}${CLOUD_HINT}`
   }
 }
 export type Error = ModelNotSelectedError | ModelUnavailableError | ModelResolver.Error

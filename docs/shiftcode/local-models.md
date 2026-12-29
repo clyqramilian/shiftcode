@@ -93,27 +93,28 @@ Off, as in OpenCode, unless you set `warming`. Leave it off on a server with one
 request can evict another session. The new-session and typing warm-ups of ShiftCode 0.3 are gone, because Core's prompt
 is small enough that they saved little.
 
-## Memory
+## Memory and cloud models
 
-At startup OpenCode downloads and unpacks a catalog of every cloud model, also when you use none of them. If you only
-use providers you configured yourself, turn it off:
+OpenCode downloads and unpacks a catalog of every cloud model at startup. ShiftCode leaves it off, which saves about
+100 MB. Providers written out in your config with a `baseURL` and `models` don't need it, and neither do LM Studio, Ollama
+and vLLM while they run.
+
+Cloud providers known only by name, such as `anthropic/…` or `opencode/…`, do need it, and so does the full list in
+`/connect` and the model picker. To turn it on:
 
 ```json
-{ "plugins": ["-opencode.models.dev"] }
+{ "plugins": ["opencode.models.dev"] }
 ```
 
 Measured with the interface open and one finished task, on an M6 with macOS 27.3:
 
-|                               | Catalog on | Catalog off |
-| ----------------------------- | ---------: | ----------: |
-| Private memory after the task | 361–389 MB |  274–279 MB |
-| Peak resident memory          | 819–847 MB |  548–562 MB |
+|                               | Catalog on | Catalog off (default) |
+| ----------------------------- | ---------: | --------------------: |
+| Private memory after the task | 361–389 MB |            274–279 MB |
+| Peak resident memory          | 819–847 MB |            548–562 MB |
 
 Resident memory counts the 200 MB program once for the interface and once for its server, though they share it, so
 private memory is the better guide. What remains is mostly the runtime and code of those two processes.
-
-With the catalog off, the model picker and `/connect` list no cloud providers from it. Providers in your config, and LM
-Studio, Ollama and vLLM while they run, are unaffected. Remove the line to get the rest back.
 
 ## Agents and tools
 

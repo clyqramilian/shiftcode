@@ -23,9 +23,11 @@ copy only the config: `cp ~/.config/shiftcode/shiftcode.json ~/.config/shiftcode
 | `experimental.stuck` thresholds                                   | Fixed defaults. The Stuck check nudges the model, then has it stop and report                                 |
 | `subagent` or `skill` allowed at the top level                    | Applies to Build and Plan. Core needs [its own rule](local-models.md#agents-and-tools)                        |
 | Build without skills and subagents                                | Build is OpenCode's again, with both. Core is the lean agent and the default                                  |
+| Cloud models listed from the start                                | [Off by default](local-models.md#memory-and-cloud-models). `"plugins": ["opencode.models.dev"]` turns them on |
 | `claude_code` tool, `/egress` ledger, `experimental.tool_profile` | Not in this version; see [what was left out](upstream.md#left-out)                                            |
 
 ## From OpenCode
 
-Copy `~/.config/opencode/opencode.json` to `~/.config/shiftcode/shiftcode.json`. Sessions are not shared, and project
+Copy `~/.config/opencode/opencode.json` to `~/.config/shiftcode/shiftcode.json`. If you use cloud models, add
+`"plugins": ["opencode.models.dev"]` to it. Sessions are not shared, and project
 settings are read from `.shiftcode/`, not `.opencode/`.

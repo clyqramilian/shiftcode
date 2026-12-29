@@ -1,5 +1,6 @@
 export * as PluginInternal from "./internal.js"
 
+import { Product } from "@opencode/util/product"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { Generation } from "./service.js"
@@ -319,6 +320,12 @@ const post = [
 // Repository config must not switch off policy enforcement or the Console connection that delivers
 // organization statements, so plugin remove operations skip these IDs.
 export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id])
+
+/**
+ * shiftcode: built-ins that stay off until config names them. The catalog of cloud models takes about 100 MB, and
+ * providers in config don't need it: `"plugins": ["opencode.models.dev"]` turns it on.
+ */
+export const optIn: ReadonlySet<string> = new Set(Product.shiftcode ? [ModelsDevPlugin.id] : [])
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.
