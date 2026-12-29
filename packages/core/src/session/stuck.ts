@@ -118,6 +118,8 @@ const LOOKUPS = new Set(["read", "grep", "glob"])
 const LOCAL = new Set([...LOOKUPS, "shell", "execute", "skill", "todowrite", "websearch"])
 /** Tools that wait for work running elsewhere, such as `t3-code_task_status`. The same answer again means "not yet". */
 const WAITS = /(^|_)(status|wait|poll)$/
+/** A shell command that only waits, such as `sleep 15; echo waited`. */
+const SLEEP = /^sleep [\d.]+[smh]?(\s*(;|&&)\s*echo\b[^;&|<>$`]*)?$/
 // Answers from the user are not a loop the model is in.
 const IGNORED = new Set(["question"])
 // Interrupted calls, and calls cut off by the output limit, which the runner already handles.
@@ -242,7 +244,7 @@ function editMiss(calls: ReadonlyArray<Call>, limit: number): Signal | undefined
 function repeat(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): Signal | undefined {
   const calls = steps.slice(steps.findLastIndex(changesFiles) + 1).flatMap(callsOf)
   const counts = calls
-    .filter((call) => call.failed || !WAITS.test(call.name))
+    .filter((call) => call.failed || !(WAITS.test(call.name) || SLEEP.test(call.command ?? "")))
     .reduce((map, call) => map.set(call.key, (map.get(call.key) ?? 0) + 1), new Map<string, number>())
   const call = calls.findLast((item) => (counts.get(item.key) ?? 0) >= limit)
   if (!call) return undefined

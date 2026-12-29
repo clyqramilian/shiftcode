@@ -254,9 +254,10 @@ describe("stuck detector", () => {
     const failures = Array.from({ length: 3 }, (_, index) =>
       step([shell(`trex run ${index}`, 127, `not found ${index}`)]),
     )
-    const waiting = Array.from({ length: 12 }, () =>
+    const waiting = Array.from({ length: 6 }, () => [
       step([completed("t3-code-0f3a_task_status", { taskId: "task_1" }, "running")]),
-    )
+      step([shell("sleep 15; echo waited", 0, "waited")]),
+    ]).flat()
     expect(
       SessionStuck.detect([
         user("Delegate this to Trex"),
