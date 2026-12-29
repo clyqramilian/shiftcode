@@ -96,7 +96,7 @@ is small enough that they saved little.
 ## In T3 Code
 
 Add a second OpenCode provider and set its binary path to ShiftCode, leaving the server URL empty. T3 starts the server
-itself. ShiftCode reports its version as OpenCode's plus its own (`2.7.0+shiftcode.0.4.0`), because T3 and other clients
+itself. ShiftCode reports its version as OpenCode's plus its own (`2.7.0+shiftcode.0.4.0.1`), because T3 and other clients
 read OpenCode's version to choose a protocol.
 
 ## Memory and cloud models
