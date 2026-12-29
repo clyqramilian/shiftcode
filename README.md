@@ -94,8 +94,8 @@ side by side.
 
 ## Choosing an agent
 
-- **Core** for most work on a local model. It has no skills, subagents or MCP unless you
-  [add them](docs/shiftcode/local-models.md#agents-and-tools).
+- **Core** for most work on a local model. It gets the tools of the MCP servers you
+  connect, and no skills or subagents unless you [add them](docs/shiftcode/local-models.md#agents-and-tools).
 - **Build** when you want everything OpenCode's agent has.
 - **Plan** to look without changing files.
 

@@ -13,6 +13,7 @@ import { Provider } from "@opencode/core/provider"
 import { Model } from "@opencode/core/model"
 import { Session } from "@opencode/core/session"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { McpTool } from "@opencode/core/tool/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
 import { SessionMessage } from "@opencode/core/session/message"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/effect/provider"
@@ -34,11 +35,15 @@ const document = (info: unknown) => new Document({ type: "document", info: decod
 const noHook = () => Effect.succeed({ dispose: Effect.void })
 const sessionID = Session.ID.make("ses_shiftcode")
 
-const load = Effect.fnUntraced(function* (channel: string, ...args: ReadonlyArray<unknown>) {
-  const [documents, mcpLayer] =
-    args.at(-1) !== undefined && !(args.at(-1) instanceof Document)
-      ? [args.slice(0, -1) as ReadonlyArray<Document>, args.at(-1) as Layer.Layer<Mcp.Service>]
-      : [args as ReadonlyArray<Document>, undefined]
+const load = (channel: string, ...documents: Document[]) => loadWith(() => [], channel, ...documents)
+
+/** `tools` is read on every rebuild of the agents, as the MCP registry is. */
+const loadWith = Effect.fnUntraced(function* (
+  tools: () => ReadonlyArray<Pick<Mcp.Tool, "server" | "name">>,
+  channel: string,
+  ...documents: Document[]
+) {
+  const mcp = Effect.provide(Layer.mock(McpTool.Service, { registered: () => tools() as ReadonlyArray<Mcp.Tool> }))
   const agents = yield* Agent.Service
   const hooks = new Map<string, (event: SessionHooks["context"]) => Effect.Effect<void>>()
   const base = host({ agent: agentHost(agents) })
@@ -53,13 +58,17 @@ const load = Effect.fnUntraced(function* (channel: string, ...args: ReadonlyArra
     },
   })
   yield* AgentPlugin.Plugin.effect(context)
-  yield* ShiftCodePlugin.Core.effect(context).pipe(app(channel)) as Effect.Effect<void>
+  yield* ShiftCodePlugin.Core.effect(context).pipe(app(channel), mcp) as Effect.Effect<void>
   yield* PlanPlugin.Plugin.effect(context)
-  const config = Config.testLayer([...documents])
+  const config = Config.testLayer(documents)
   yield* Effect.gen(function* () {
     yield* ConfigAgentPlugin.Plugin.effect(context)
-    yield* ShiftCodePlugin.CoreScope.effect(context).pipe(app(channel)) as Effect.Effect<void, never, Config.Service>
-  }).pipe(Effect.provide(mcpLayer ? (Layer.provideMerge(config, mcpLayer) as never) : config))
+    yield* ShiftCodePlugin.CoreScope.effect(context).pipe(app(channel), mcp) as Effect.Effect<
+      void,
+      never,
+      Config.Service
+    >
+  }).pipe(Effect.provide(config))
   return { agents, hooks }
 })
 
@@ -120,66 +129,39 @@ describe("Core agent", () => {
     }),
   )
 
-  it.effect("exposes permitted MCP tools from a global allow, and keeps denied ones hidden", () =>
+  it.effect("follows the MCP registry, and applies the rules that name its tools", () =>
     Effect.gen(function* () {
-      const mcp = Layer.mock(Mcp.Service, {
-        tools: () =>
-          Effect.succeed([
-            { server: "t3", name: "delegate_task" },
-            { server: "t3", name: "secret" },
-          ]) as never,
-      })
-      const { agents } = yield* load(
-        "shiftcode",
-        document({
-          permissions: [
-            { action: "*", resource: "*", effect: "allow" },
-            { action: "t3_secret", resource: "*", effect: "deny" },
-          ],
-        }),
-        mcp,
-      )
-      const core = yield* agents.get(ShiftCodePlugin.coreID)
-      expect(denied(core, "t3_delegate_task")).toBe(false)
-      expect(denied(core, "t3_secret")).toBe(true)
-      expect(rest.filter((action) => !denied(core, action))).toEqual([])
-    }),
-  )
+      const tool = (server: string, name: string) => ({ server: Mcp.ServerName.make(server), name })
+      const rule = (action: string, effect: string) => ({ action, resource: "*", effect })
+      const connected: ReturnType<typeof tool>[] = []
+      const allowed = Effect.fnUntraced(function* (permissions: ReadonlyArray<ReturnType<typeof rule>>) {
+        connected.length = 0
+        const { agents } = yield* loadWith(() => connected, "shiftcode", document({ permissions }))
+        // Servers connect after the plugins load.
+        yield* agents.get(ShiftCodePlugin.coreID)
+        connected.push(
+          tool("github", "worktree_create"),
+          tool("github", "secret"),
+          tool("t3-code-0f3a", "delegate_task"),
+          tool("t3-code-0f3a", "html_render"),
+        )
+        yield* agents.reload()
+        const core = yield* agents.get(ShiftCodePlugin.coreID)
+        expect(rest.filter((action) => !denied(core, action))).toEqual([])
+        return connected.map((item) => McpTool.name(item.server, item.name)).filter((action) => !denied(core, action))
+      }, Effect.scoped)
+      const both = ["github_worktree_create", "github_secret"]
+      const delegate = "t3-code-0f3a_delegate_task"
 
-  it.effect("keeps a permitted MCP tool through the request hooks and drops a denied one", () =>
-    Effect.gen(function* () {
-      const { hooks } = yield* load(
-        "shiftcode",
-        document({
-          agents: {
-            core: {
-              permissions: [
-                { action: "t3_delegate_task", resource: "*", effect: "allow" },
-                { action: "t3_secret", resource: "*", effect: "deny" },
-              ],
-            },
-          },
-        }),
-      )
-      const request: SessionHooks["context"] = {
-        sessionID,
-        agent: ShiftCodePlugin.coreID,
-        model: Model.Ref.make({ providerID: Provider.ID.make("local"), id: Model.ID.make("m") }),
-        system: [],
-        messages: [],
-        options: {},
-        tools: {
-          t3_delegate_task: {
-            description: "delegate to a remote agent",
-            input: { type: "object", properties: { task: { type: "string", description: "the task" } } },
-          },
-          t3_secret: { description: "denied", input: { type: "object" } },
-        },
-      }
-      yield* hooks.get("context")!(request)
-      expect(request.tools.t3_delegate_task).toBeDefined()
-      expect(JSON.stringify(request.tools.t3_delegate_task?.input)).toContain("the task")
-      expect(request.tools.t3_secret).toBeUndefined()
+      expect(yield* allowed([])).toEqual([...both, delegate])
+      expect(yield* allowed([rule("*", "allow"), rule("github_secret", "deny")])).toEqual([both[0], delegate])
+      expect(yield* allowed([rule("github_*", "deny"), rule("*", "allow")])).toEqual([...both, delegate])
+      expect(yield* allowed([rule("t3-code-*", "allow")])).toEqual([...both, delegate, "t3-code-0f3a_html_render"])
+      // Also matches the built-in opencode_worktree_create, which stays out.
+      expect(yield* allowed([rule("github_*", "deny"), rule("*_worktree_create", "allow")])).toEqual([
+        both[0],
+        delegate,
+      ])
     }),
   )
 
