@@ -19,6 +19,9 @@ export function make(input: Partial<Info> = {}): Info {
   }
 }
 
+/** shiftcode: a ShiftCode build, whose channel is `shiftcode` or `shiftcode-<name>`. Tests and dev runs keep opencode's defaults. */
+export const shiftcode = (app: Pick<Info, "channel">) => /^shiftcode(-|$)/.test(app.channel)
+
 export function useragent(app: Info) {
   return `opencode/${app.channel}/${app.version}/${app.name}`
 }

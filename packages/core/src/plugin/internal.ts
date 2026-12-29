@@ -138,6 +138,7 @@ import { ToolInputRepairPlugin } from "./tool-input-repair.js"
 import { OptimizePlugin } from "./optimize.js"
 import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
+import { ShiftCodePlugin } from "./shiftcode.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
@@ -227,6 +228,8 @@ export type Requirements = LayerNode.Output<typeof requirements>
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
 const pre = [
+  // shiftcode: before ToolInputRepair, which drops the argument names this one translates.
+  ShiftCodePlugin.Tools,
   ToolInputRepairPlugin.Plugin,
   ConfigObservers.worktree,
   ConfigMcpPlugin.Plugin,
@@ -234,6 +237,9 @@ const pre = [
   WellKnownPlugin.Plugin,
   VcsGitPlugin.Plugin,
   AgentPlugin.Plugin,
+  ShiftCodePlugin.Core,
+  ShiftCodePlugin.Quiet,
+  ShiftCodePlugin.Stuck,
   ForkNoticePlugin.Plugin,
   HomeMemoryPlugin.Plugin,
   PlanPlugin.Plugin,
@@ -287,6 +293,7 @@ const post = [
   ConfigInstructionPlugin.Plugin,
   ConfigReferencePlugin.Plugin,
   ConfigAgentPlugin.Plugin,
+  ShiftCodePlugin.CoreScope,
   BrowserPlugin,
   ConfigCommandPlugin.Plugin,
   ConfigObservers.compaction,
@@ -299,6 +306,8 @@ const post = [
   ConfigObservers.toolOutput,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
+  // shiftcode: after config, so what the user configured is known.
+  ShiftCodePlugin.LocalServers,
   // After config's plugin, so the providers it discovers for already carry their configured settings and headers.
   GatewayDiscoveryPlugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.

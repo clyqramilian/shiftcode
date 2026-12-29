@@ -1,5 +1,6 @@
 export * as ToolOutput from "./tool-output.js"
 
+import { Product } from "@opencode/util/product"
 import path from "path"
 import { isUtf8 } from "node:buffer"
 import type { Tool } from "./tool.js"
@@ -12,7 +13,9 @@ import { FileRetention } from "./file-retention.js"
 import { State } from "./state.js"
 
 export const MAX_LINES = 2_000
-export const MAX_BYTES = 50 * 1024 // 50 KiB
+// shiftcode: about 3,500 tokens instead of 14,000. Every token of output is prompt that a local server has to process.
+// `tool_output.max_bytes` overrides it; read keeps its own page size.
+export const MAX_BYTES = (Product.shiftcode ? 12 : 50) * 1024
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "tool-output"
 
