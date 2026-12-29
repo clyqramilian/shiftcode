@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { Argument, Flag, GlobalFlag } from "effect/cli"
 import { Schema } from "effect"
 import { CliFlag } from "../framework/flag"
@@ -70,8 +71,8 @@ const LoginParams = {
   ),
 }
 
-const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
-  description: "OpenCode command line interface",
+const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : Product.name, {
+  description: `${Product.title} command line interface`,
   params: {
     ...ServerParams,
     ...PermissionParams,

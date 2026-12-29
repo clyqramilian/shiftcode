@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { logo } from "../logo"
 
 const reset = "\x1b[0m"
@@ -36,7 +37,7 @@ export function epilogue(input: { readonly session?: SessionEpilogue; readonly u
       ? [`  ${dim}Run ${reset}${bold}opencode${reset}${dim} to use ${reset}${bold}${input.updatedVersion}${reset}`, ""]
       : []),
     ...(input.session
-      ? [row("Session", input.session.title), row("Continue", `opencode -s ${input.session.sessionID}`), ""]
+      ? [row("Session", input.session.title), row("Continue", `${Product.name} -s ${input.session.sessionID}`), ""]
       : []),
   ].join("\n")
 }

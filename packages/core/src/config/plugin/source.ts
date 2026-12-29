@@ -1,5 +1,6 @@
 export * as ConfigPluginSource from "./source.js"
 
+import { Product } from "@opencode/util/product"
 import { Directory, Document, type Entry } from "@opencode/schema/config"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -231,7 +232,7 @@ const shadowNestedWorktree = Effect.fnUntraced(function* (
   }
   const roots = new Map(
     yield* Effect.forEach(
-      [...new Set(items.map((item) => item.root).filter((root) => path.basename(root) === ".opencode"))],
+      [...new Set(items.map((item) => item.root).filter((root) => path.basename(root) === `.${Product.config}`))],
       (root) => fs.resolve(path.dirname(root)).pipe(Effect.map((parent) => [root, parent] as const)),
     ),
   )

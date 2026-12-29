@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { intro, log, outro, spinner } from "@clack/prompts"
 import { Effect, Option } from "effect"
 import { Commands } from "../commands"
@@ -12,6 +13,11 @@ export default Runtime.handler(
   Effect.fn("cli.upgrade")(
     function* (input) {
       intro("Upgrade")
+      if (Product.shiftcode) {
+        log.warn("ShiftCode is built from source. Pull its repository and run script/shiftcode/build.sh again.")
+        outro("Nothing to do")
+        return
+      }
       const updater = yield* Updater.Service
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
       if (!method)

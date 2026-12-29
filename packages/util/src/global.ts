@@ -7,10 +7,10 @@ import { Context, Effect, Layer } from "effect"
 // native-module stubs, so no runtime sniffing happens here.
 import { roots } from "#global-roots"
 import { Flock } from "./flock.js"
+import { Product } from "./product.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 
-const app = "opencode"
-const { data, cache, config, state, tmp } = roots(app)
+const { data, cache, config, state, tmp } = roots(Product.name)
 
 const paths = {
   get home() {
