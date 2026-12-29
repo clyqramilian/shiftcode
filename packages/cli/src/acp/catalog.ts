@@ -1,3 +1,4 @@
+import { LocalServer } from "@opencode/util/local-server"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Command } from "@opencode/schema/command"
@@ -169,7 +170,9 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
   const agentModel = defaultAgent.model && findModel(models, defaultAgent.model)
   const preferred = defaultResult.data
   // The parallel default read can name a model missing from this list.
-  const defaultModel = agentModel ?? (preferred ? findModel(models, preferred) : models[0])
+  const defaultModel =
+    agentModel ??
+    (preferred ? findModel(models, preferred) : models.find((model) => LocalServer.automatic(model.settings?.baseURL)))
   if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
   const defaultVariant =
     (agentModel && defaultAgent.model?.variant) ?? defaultModel.variants.find((variant) => variant.id === "default")?.id

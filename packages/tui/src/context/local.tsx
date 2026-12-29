@@ -1,3 +1,4 @@
+import { LocalServer } from "@opencode/util/local-server"
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
@@ -233,7 +234,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           }
         }
 
-        const model = models()?.[0]
+        const model = models()?.find((model) => LocalServer.automatic(model.settings?.baseURL))
         if (!model) return undefined
         return {
           providerID: model.providerID,

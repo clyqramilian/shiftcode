@@ -1,3 +1,4 @@
+import { LocalServer } from "@opencode/util/local-server"
 import { Model } from "@opencode/schema/model"
 import { inheritedSettings } from "./model/inherit.js"
 import { Provider } from "./provider.js"
@@ -403,7 +404,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         return (
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find(supportsText)
+          value.available.find(automatic)
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
@@ -443,6 +444,11 @@ function preferFree(models: Info[]) {
 /** True only when the model has explicit per-token pricing and every tier has zero input cost. */
 export function isFree(model: Pick<Info, "cost">) {
   return model.cost.length > 0 && !model.cost.some((cost) => cost.input > 0)
+}
+
+/** Whether a chat model may be used without anyone choosing it; see `LocalServer.automatic`. */
+export function automatic(model: Pick<Info, "capabilities" | "settings">) {
+  return supportsText(model) && LocalServer.automatic(model.settings?.baseURL)
 }
 
 export function supportsText(model: Pick<Info, "capabilities">) {
