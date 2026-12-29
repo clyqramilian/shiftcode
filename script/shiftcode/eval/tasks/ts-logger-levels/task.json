@@ -1,0 +1,5 @@
+{
+  "kind": "multi-file refactor",
+  "lang": "typescript",
+  "test": "bun test ./hidden.test.ts"
+}

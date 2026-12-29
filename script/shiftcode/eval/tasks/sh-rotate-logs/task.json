@@ -1,0 +1,5 @@
+{
+  "kind": "fix a shell script",
+  "lang": "shell",
+  "test": "bash hidden_test.sh"
+}

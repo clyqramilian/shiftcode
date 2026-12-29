@@ -1,0 +1,57 @@
+{
+  "description": "Stock OpenCode on an OpenAI-compatible server. --var opencode.bin=<path> picks the binary.",
+  "cmd": [
+    "{bin}",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "--standalone",
+    "--archived",
+    "{prompt}"
+  ],
+  "env": {
+    "HOME": "{sandbox}/home",
+    "GOCACHE": "{userHome}/Library/Caches/go-build",
+    "XDG_CONFIG_HOME": "{sandbox}/config",
+    "XDG_DATA_HOME": "{sandbox}/data",
+    "XDG_STATE_HOME": "{sandbox}/state",
+    "XDG_CACHE_HOME": "{sandbox}/cache",
+    "OPENCODE_TEST_HOME": "{sandbox}/home",
+    "OPENCODE_DISABLE_AUTOUPDATE": "1",
+    "OPENCODE_CONFIG_CONTENT": {
+      "model": "eval/{model}",
+      "provider": {
+        "eval": {
+          "npm": "@ai-sdk/openai-compatible",
+          "name": "eval",
+          "options": {
+            "baseURL": "{baseURL}"
+          },
+          "models": {
+            "{model}": {
+              "name": "{model}",
+              "reasoning": true,
+              "tool_call": true,
+              "options": {
+                "reasoningEffort": "{effort}"
+              },
+              "limit": {
+                "context": "{context}",
+                "output": "{output}"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "vars": {
+    "bin": "opencode",
+    "model": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+    "effort": "high",
+    "context": 262144,
+    "output": 32768
+  },
+  "output": "opencode-json"
+}

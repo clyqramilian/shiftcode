@@ -1,0 +1,5 @@
+{
+  "kind": "add a function with edge cases",
+  "lang": "python",
+  "test": "python3 -m unittest -v test_hidden"
+}

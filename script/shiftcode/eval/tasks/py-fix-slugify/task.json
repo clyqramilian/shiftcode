@@ -1,0 +1,5 @@
+{
+  "kind": "fix a failing test",
+  "lang": "python",
+  "test": "python3 -m unittest -v test_hidden"
+}

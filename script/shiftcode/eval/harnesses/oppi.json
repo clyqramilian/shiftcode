@@ -1,0 +1,63 @@
+{
+  "description": "Pi with Hugging Face's Oppi extension, and no other extension or MCP server.",
+  "cmd": [
+    "{bin}",
+    "-p",
+    "--no-session",
+    "--no-extensions",
+    "--no-mcp",
+    "--extension",
+    "{oppi}",
+    "--provider",
+    "eval",
+    "--model",
+    "{model}",
+    "--thinking",
+    "{effort}",
+    "{prompt}"
+  ],
+  "files": {
+    "pi/models.json": {
+      "providers": {
+        "eval": {
+          "name": "eval",
+          "baseUrl": "{baseURL}",
+          "api": "openai-completions",
+          "apiKey": "local",
+          "models": [
+            {
+              "id": "{model}",
+              "name": "{model}",
+              "reasoning": true,
+              "thinkingLevelMap": {
+                "off": "none",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "xhigh"
+              },
+              "input": [
+                "text"
+              ],
+              "contextWindow": "{context}",
+              "maxTokens": "{output}"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "env": {
+    "HOME": "{sandbox}/home",
+    "GOCACHE": "{userHome}/Library/Caches/go-build",
+    "PI_CODING_AGENT_DIR": "{sandbox}/pi"
+  },
+  "vars": {
+    "bin": "pi",
+    "model": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+    "effort": "high",
+    "context": 262144,
+    "output": 32768,
+    "oppi": "extension/oppi.ts"
+  }
+}

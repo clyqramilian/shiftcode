@@ -1,0 +1,6 @@
+{
+  "kind": "add a function with edge cases",
+  "lang": "go",
+  "test": "go test -count=1 -run Hidden ./...",
+  "requires": ["go"]
+}

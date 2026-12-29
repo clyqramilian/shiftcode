@@ -1,0 +1,5 @@
+{
+  "kind": "fix a failing test",
+  "lang": "typescript",
+  "test": "bun test ./hidden.test.ts"
+}
