@@ -14,7 +14,7 @@ export interface Thresholds {
   readonly edit_misses: number
   /** The same shell command failing with the same output, counting only its own runs. */
   readonly command_failures: number
-  /** Steps in a row that run tools, change no file, and include at least two failures. */
+  /** Steps in a row that run only local tools, change no file, make no remote progress, and include repeated local failures. */
   readonly idle_steps: number
 }
 
@@ -93,6 +93,7 @@ export function normalize(text: string) {
 }
 
 interface Call {
+  readonly name: string
   /** Name, arguments and normalized result: equal for a call repeated with the same outcome. */
   readonly key: string
   readonly command?: string
@@ -151,6 +152,7 @@ function callsOf(message: SessionMessage.Assistant): Call[] {
     const output = normalize(text)
     return [
       {
+        name: part.name,
         key: [part.name, stable(input), failed, output].join("\u0000"),
         command,
         text,
@@ -245,17 +247,30 @@ function repeat(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): 
 }
 
 function idle(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): Signal | undefined {
+  // A stretch ends on a file change or on a successful call outside the local read/check tools: remote delegation
+  // (MCP and other host tools) and background waits make progress without touching local files. Read-only
+  // investigation likewise keeps going on reads and greps, whose failures alone are not a stall.
   const stretch = steps.toReversed().map((step) => ({ step, calls: callsOf(step) }))
-  const end = stretch.findIndex((item) => item.calls.length === 0 || changesFiles(item.step))
+  const end = stretch.findIndex(
+    (item) => item.calls.length === 0 || changesFiles(item.step) || item.calls.some((call) => makesRemoteProgress(call)),
+  )
   const idleSteps = end === -1 ? stretch : stretch.slice(0, end)
-  const failures = idleSteps.flatMap((item) => item.calls).filter((call) => call.failed).length
-  if (idleSteps.length < limit || failures < 2) return undefined
+  const failures = idleSteps
+    .flatMap((item) => item.calls)
+    .filter((call) => call.failed && (call.name === "shell" || call.name === "edit" || call.name === "patch")).length
+  if (idleSteps.length < limit || failures < 3) return undefined
   return {
     kind: "idle",
     count: idleSteps.length,
     subject: "tools",
-    summary: `${idleSteps.length} steps ran tools without changing a file, with ${failures} failures`,
+    summary: `${idleSteps.length} steps ran local tools without changing a file or making remote progress, with ${failures} failures`,
   }
+}
+
+const READ_ONLY = new Set(["read", "grep", "glob", "shell"])
+
+function makesRemoteProgress(call: Call) {
+  return !call.failed && !READ_ONLY.has(call.name)
 }
 
 function changesFiles(step: SessionMessage.Assistant) {

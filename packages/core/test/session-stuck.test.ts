@@ -240,6 +240,19 @@ describe("stuck detector", () => {
     expect(verdict?.signal).toMatchObject({ kind: "idle", count: 12 })
   })
 
+  test("long read-only investigation with a few failures is not a stall", () => {
+    const steps = Array.from({ length: 14 }, (_, index) =>
+      step([index % 5 === 0 ? failed("grep", { pattern: `missing${index}` }, "no matches") : read(`src/file${index}.ts`)]),
+    )
+    expect(SessionStuck.detect([user("Explain how sessions are stored"), ...steps])).toBeUndefined()
+  })
+
+  test("long remote delegation without local file changes is not a stall", () => {
+    const delegate = (task: string) => completed("t3_delegate_task", { task }, `delegated ${task}`)
+    const steps = Array.from({ length: 14 }, (_, index) => step([delegate(`task ${index}`)]))
+    expect(SessionStuck.detect([user("Delegate this to Trex"), ...steps])).toBeUndefined()
+  })
+
   test("a nudge restarts the count, and the loop going on at half the threshold tells the model to stop", () => {
     const before = [
       user("Fix the failing sum test"),

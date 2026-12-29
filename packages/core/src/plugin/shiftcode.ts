@@ -18,7 +18,10 @@ import { Provider } from "../provider.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionStuck } from "../session/stuck.js"
 import { SessionTitle } from "../session/title.js"
+import { Mcp } from "../mcp/index.js"
+import { McpTool } from "../tool/mcp.js"
 import { normalizeContent } from "../tool/runtime.js"
+import { Wildcard } from "../util/wildcard.js"
 import type { PluginInternal } from "./internal.js"
 
 export const coreID = Agent.ID.make("core")
@@ -124,6 +127,7 @@ export const Core = define({
     const shorten = (event: SessionContext) =>
       Effect.gen(function* () {
         if (event.agent !== coreID) return
+        const mcp = yield* mcpNames()
         const policy = Permission.Policy.fromRules((yield* ctx.agent.get({ agentID: coreID })).data.permissions)
         for (const [name, tool] of Object.entries(event.tools)) {
           const lean = CORE_TOOLS[name]
@@ -133,7 +137,7 @@ export const Core = define({
         }
         // A session that allows everything, as T3 Code's full-access mode does, brings back the instructions for tools
         // Core doesn't have: every skill's description and the Code Mode catalog.
-        event.system = event.system.map((part) => withoutUnusable(part, event.tools))
+        event.system = event.system.map((part) => withoutUnusable(part, event.tools, mcp))
       }).pipe(Effect.catch(() => Effect.void))
     yield* ctx.session.hook("context", shorten)
     yield* ctx.session.hook("compaction", shorten)
@@ -150,6 +154,7 @@ export const CoreScope = define({
   id: "shiftcode.core.scope",
   effect: Effect.fn("ShiftCodePlugin.CoreScope")(function* (ctx) {
     if (!App.shiftcode(yield* App.Service)) return
+    const mcp = yield* mcpNames()
     const config = yield* Config.Service
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.agent.reload())
     yield* ctx.agent.transform((editor) => {
@@ -164,7 +169,10 @@ export const CoreScope = define({
         const boundary = core.permissions.length - own
         core.permissions = core.permissions.flatMap((rule, index) => {
           if (index >= boundary || rule.effect !== "allow" || inCore(rule.action)) return [rule]
-          return rule.action === "*" ? CORE_ACTIONS.map((action) => ({ ...rule, action })) : []
+          // A global allow covers permitted MCP tools too: expand `*` to the discovered MCP names, and keep
+          // allow rules naming an MCP tool. Built-in tools Core doesn't offer stay out, so Core stays lean.
+          if (rule.action === "*") return [...CORE_ACTIONS, ...mcp].map((action) => ({ ...rule, action }))
+          return [...mcp].some((name) => Wildcard.match(name, rule.action)) ? [rule] : []
         })
       })
     })
@@ -359,10 +367,16 @@ const GUIDES: Record<string, string> = {
 }
 
 /** The instructions part without the sources whose tool the request doesn't offer. */
-function withoutUnusable(part: SessionContext["system"][number], tools: SessionContext["tools"]) {
+function withoutUnusable(
+  part: SessionContext["system"][number],
+  tools: SessionContext["tools"],
+  mcp: ReadonlySet<string>,
+) {
   const sources = Option.getOrUndefined(decodeSources(part.metadata))?.experimental.instructions
   if (!sources) return part
   const kept = sources.filter((source) => {
+    if (source.key === "core/mcp-guidance")
+      return tools.execute !== undefined || Object.keys(tools).some((name) => mcp.has(name))
     const tool = GUIDES[source.key]
     return tool === undefined || tools[tool] !== undefined
   })
@@ -379,3 +393,13 @@ const decodeSources = Schema.decodeUnknownOption(
 )
 
 const inCore = (action: string) => CORE_ACTIONS.includes(action) || action === "external_directory"
+
+/** Permission action names of the MCP tools discovered so far, or none when no MCP service is in scope. */
+const mcpNames = () =>
+  Effect.serviceOption(Mcp.Service).pipe(
+    Effect.flatMap((service) =>
+      Option.isSome(service) ? service.value.tools() : Effect.succeed([]),
+    ),
+    Effect.map((tools) => new Set(tools.map((tool) => McpTool.name(tool.server, tool.name)))),
+    Effect.catch(() => Effect.succeed(new Set<string>())),
+  )
