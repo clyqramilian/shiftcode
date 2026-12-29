@@ -240,17 +240,58 @@ describe("stuck detector", () => {
     expect(verdict?.signal).toMatchObject({ kind: "idle", count: 12 })
   })
 
-  test("long read-only investigation with a few failures is not a stall", () => {
-    const steps = Array.from({ length: 14 }, (_, index) =>
-      step([index % 5 === 0 ? failed("grep", { pattern: `missing${index}` }, "no matches") : read(`src/file${index}.ts`)]),
-    )
+  test("a long investigation that meets missing files, empty searches and a few errors is not a stall", () => {
+    const steps = Array.from({ length: 30 }, (_, index) => {
+      if (index % 5 === 0) return step([shell(`rg "a|b${index}" src 2>&1`, 1, "(no output)")])
+      if (index % 5 === 1) return step([failed("read", { path: `src/${index}.ts` }, "File not found")])
+      if (index % 10 === 2) return step([shell(`cat notes${index}`, 1, `cat: notes${index}: No such file`)])
+      return step([read(`src/file${index}.ts`)])
+    })
     expect(SessionStuck.detect([user("Explain how sessions are stored"), ...steps])).toBeUndefined()
   })
 
-  test("long remote delegation without local file changes is not a stall", () => {
-    const delegate = (task: string) => completed("t3_delegate_task", { task }, `delegated ${task}`)
-    const steps = Array.from({ length: 14 }, (_, index) => step([delegate(`task ${index}`)]))
-    expect(SessionStuck.detect([user("Delegate this to Trex"), ...steps])).toBeUndefined()
+  test("delegating work and waiting for it is not a stall, even after local failures", () => {
+    const failures = Array.from({ length: 3 }, (_, index) =>
+      step([shell(`trex run ${index}`, 127, `not found ${index}`)]),
+    )
+    const waiting = Array.from({ length: 12 }, () =>
+      step([completed("t3-code-0f3a_task_status", { taskId: "task_1" }, "running")]),
+    )
+    expect(
+      SessionStuck.detect([
+        user("Delegate this to Trex"),
+        ...failures,
+        step([completed("t3-code-0f3a_delegate_task", { task: "count files" }, "task_1")]),
+        ...waiting,
+      ]),
+    ).toBeUndefined()
+  })
+
+  test("remote calls that keep failing nudge, whether or not they repeat", () => {
+    const refused = (task: string) => step([failed("t3-code-0f3a_delegate_task", { task }, `Unauthorized: ${task}`)])
+    expect(
+      SessionStuck.detect([user("Delegate"), ...Array.from({ length: 12 }, (_, index) => refused(`task ${index}x`))])
+        ?.signal.kind,
+    ).toBe("idle")
+    expect(SessionStuck.detect([user("Delegate"), refused("a"), refused("a"), refused("a")])?.signal.kind).toBe(
+      "repeat",
+    )
+    const status = () => step([failed("t3-code-0f3a_task_status", { taskId: "gone" }, "No such task")])
+    expect(SessionStuck.detect([user("Wait"), status(), status(), status()])?.signal.kind).toBe("repeat")
+  })
+
+  test("bookkeeping between failures does not hide a stall", () => {
+    const steps = Array.from({ length: 12 }, (_, index) =>
+      step([
+        index % 4 === 3
+          ? completed("todowrite", { todos: [index] }, `saved ${index}`)
+          : shell(`curl -H "Authorization: ${index}" localhost`, 22, `401 for ${index}`),
+      ]),
+    )
+    expect(SessionStuck.detect([user("Delegate this to Trex"), ...steps])?.signal).toMatchObject({
+      kind: "idle",
+      count: 12,
+    })
   })
 
   test("a nudge restarts the count, and the loop going on at half the threshold tells the model to stop", () => {

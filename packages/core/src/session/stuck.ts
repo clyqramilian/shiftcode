@@ -14,7 +14,7 @@ export interface Thresholds {
   readonly edit_misses: number
   /** The same shell command failing with the same output, counting only its own runs. */
   readonly command_failures: number
-  /** Steps in a row that run only local tools, change no file, make no remote progress, and include repeated local failures. */
+  /** Steps in a row that change no file and get nothing done elsewhere, with at least 3 failures and 1 per 4 steps. */
   readonly idle_steps: number
 }
 
@@ -100,6 +100,8 @@ interface Call {
   readonly text: string
   readonly output: string
   readonly failed: boolean
+  /** Failed in a way that says something is wrong, unlike a search with no match or a file that isn't there. */
+  readonly trouble: boolean
   readonly editMiss: boolean
   /** Files a successful call changed. */
   readonly changed: ReadonlyArray<string>
@@ -110,6 +112,12 @@ interface Call {
 
 const FILE_TOOLS = new Set(["read", "edit", "write"])
 const CHANGE_TOOLS = new Set(["edit", "write", "patch"])
+/** Tools that only look something up, so a failure means it isn't there. */
+const LOOKUPS = new Set(["read", "grep", "glob"])
+/** Built-in tools whose success changes nothing outside the conversation, or doesn't say whether it did. */
+const LOCAL = new Set([...LOOKUPS, "shell", "execute", "skill", "todowrite", "websearch"])
+/** Tools that wait for work running elsewhere, such as `t3-code_task_status`. The same answer again means "not yet". */
+const WAITS = /(^|_)(status|wait|poll)$/
 // Answers from the user are not a loop the model is in.
 const IGNORED = new Set(["question"])
 // Interrupted calls, and calls cut off by the output limit, which the runner already handles.
@@ -158,6 +166,7 @@ function callsOf(message: SessionMessage.Assistant): Call[] {
         text,
         output,
         failed,
+        trouble: failed && !LOOKUPS.has(part.name) && !(exit === 1 && command !== undefined && noMatch(command)),
         editMiss:
           failed &&
           ((part.name === "edit" && text.includes("oldString")) ||
@@ -232,7 +241,9 @@ function editMiss(calls: ReadonlyArray<Call>, limit: number): Signal | undefined
 /** Repeats since the last file change: running the same check again after changing a file is how work proceeds. */
 function repeat(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): Signal | undefined {
   const calls = steps.slice(steps.findLastIndex(changesFiles) + 1).flatMap(callsOf)
-  const counts = calls.reduce((map, call) => map.set(call.key, (map.get(call.key) ?? 0) + 1), new Map<string, number>())
+  const counts = calls
+    .filter((call) => call.failed || !WAITS.test(call.name))
+    .reduce((map, call) => map.set(call.key, (map.get(call.key) ?? 0) + 1), new Map<string, number>())
   const call = calls.findLast((item) => (counts.get(item.key) ?? 0) >= limit)
   if (!call) return undefined
   const count = counts.get(call.key)!
@@ -247,34 +258,36 @@ function repeat(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): 
 }
 
 function idle(steps: ReadonlyArray<SessionMessage.Assistant>, limit: number): Signal | undefined {
-  // A stretch ends on a file change or on a successful call outside the local read/check tools: remote delegation
-  // (MCP and other host tools) and background waits make progress without touching local files. Read-only
-  // investigation likewise keeps going on reads and greps, whose failures alone are not a stall.
   const stretch = steps.toReversed().map((step) => ({ step, calls: callsOf(step) }))
   const end = stretch.findIndex(
-    (item) => item.calls.length === 0 || changesFiles(item.step) || item.calls.some((call) => makesRemoteProgress(call)),
+    (item) => item.calls.length === 0 || changesFiles(item.step) || item.calls.some(worksElsewhere),
   )
   const idleSteps = end === -1 ? stretch : stretch.slice(0, end)
-  const failures = idleSteps
-    .flatMap((item) => item.calls)
-    .filter((call) => call.failed && (call.name === "shell" || call.name === "edit" || call.name === "patch")).length
-  if (idleSteps.length < limit || failures < 3) return undefined
+  const failures = idleSteps.flatMap((item) => item.calls).filter((call) => call.trouble).length
+  // A long investigation meets a few failures on the way; a model that flails keeps meeting them.
+  if (idleSteps.length < limit || failures < Math.max(3, idleSteps.length / 4)) return undefined
   return {
     kind: "idle",
     count: idleSteps.length,
     subject: "tools",
-    summary: `${idleSteps.length} steps ran local tools without changing a file or making remote progress, with ${failures} failures`,
+    summary: `${idleSteps.length} steps ran tools without changing a file, with ${failures} failures`,
   }
 }
 
-const READ_ONLY = new Set(["read", "grep", "glob", "shell"])
-
-function makesRemoteProgress(call: Call) {
-  return !call.failed && !READ_ONLY.has(call.name)
-}
+/** Work that leaves no local file change: a call that delegates, or that an MCP server or plugin carried out. */
+const worksElsewhere = (call: Call) => !call.failed && !LOCAL.has(call.name)
 
 function changesFiles(step: SessionMessage.Assistant) {
   return (step.snapshot?.files?.length ?? 0) > 0 || callsOf(step).some((call) => call.changed.length > 0)
+}
+
+/** Whether the command's exit code 1 is an answer, as "no match" is from grep, and not an error. */
+function noMatch(command: string) {
+  const last = command
+    .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''")
+    .split(/\|\|?|&&|[;\n]/)
+    .at(-1)
+  return /^\s*(rg|[ef]?grep|git (grep|diff)|diff|cmp|test|\[|which|command -v)(\s|$)/.test(last ?? "")
 }
 
 /** JSON with sorted keys, so the same arguments in a different order compare equal. */
