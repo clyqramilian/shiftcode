@@ -41,24 +41,28 @@ full results, a partial comparison with Pi, and how to run it on your own server
 
 ## Install
 
-There is no release of this version yet: Homebrew and the GitHub releases still have 0.2.0, which is built for MoEShift.
-Build it from source with [Bun](https://bun.sh) 1.4.4 or newer:
+On an Apple Silicon Mac, with [Homebrew](https://brew.sh):
+
+```sh
+brew install clyqramilian/tap/shiftcode
+```
+
+`brew upgrade shiftcode` updates it. **Coming from 0.2 or 0.3, [read this first](docs/shiftcode/migration.md)**: the new
+version upgrades your session database, and the old one cannot open it afterwards. Each version is also a
+[GitHub release](https://github.com/clyqramilian/shiftcode/releases).
+
+ShiftCode does not update itself, because OpenCode's updater would install OpenCode over it.
+
+### From source
+
+Needs [Bun](https://bun.sh) 1.4.4 or newer. Only Apple Silicon has been tested.
 
 ```sh
 git clone https://github.com/clyqramilian/shiftcode && cd shiftcode
 script/shiftcode/build.sh
 ```
 
-The script installs nothing and prints the path of the binary. Copy it to a directory on your `PATH`:
-
-```sh
-mkdir -p ~/.local/bin
-cp <the printed path> ~/.local/bin/shiftcode
-```
-
-It has been built and used on Apple Silicon only. ShiftCode does not update itself: OpenCode's updater would install
-OpenCode over it. If you have 0.2 or 0.3, [read this first](docs/shiftcode/migration.md), because the new version upgrades
-your session database and the old one cannot open it afterwards.
+The script installs nothing. It prints the path of the binary; copy that to a directory on your `PATH`.
 
 ## Set up a model
 

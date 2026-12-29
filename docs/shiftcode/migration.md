@@ -10,9 +10,9 @@ shiftcode service stop
 cp -R ~/.local/share/shiftcode ~/.local/share/shiftcode.backup
 ```
 
-Stop the old background service as above even if you skip the backup: both versions use the same port. If you installed 0.2
-with Homebrew, remove it (`brew uninstall shiftcode`), or your shell may keep finding it before the new one. That leaves
-your config and sessions in place.
+Stop the old background service as above even if you skip the backup: both versions use the same port. Then run
+`brew upgrade shiftcode`. If you installed 0.2 another way, remove that binary, or your shell may keep finding it first.
+Your config and sessions stay in place.
 
 To try it first, build with another name (`script/shiftcode/build.sh shiftcode-next`), which has its own directories, and
 copy only the config: `cp ~/.config/shiftcode/shiftcode.json ~/.config/shiftcode-next/`.
