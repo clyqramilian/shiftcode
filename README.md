@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/shiftcode-icon-dark.svg">
+  <img src=".github/assets/shiftcode-icon-light.svg" alt="shiftcode icon" width="96" height="96">
+</picture>
+
 # shiftcode
 
 shiftcode is a fork of [opencode](https://github.com/anomalyco/opencode) v2.4.3 for local models served
