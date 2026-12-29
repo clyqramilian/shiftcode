@@ -914,6 +914,11 @@ export interface Interface {
    */
   readonly get: (speeds?: boolean, promotions?: boolean) => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
+  /**
+   * shiftcode: whether anything has read the catalog. With the `opencode.models.dev` plugin turned off nothing does, and
+   * the catalog is then neither downloaded nor unpacked.
+   */
+  readonly used?: () => boolean
 }
 
 export const Options = Schema.Struct({
@@ -1257,7 +1262,10 @@ export const layer = (options?: Options) =>
 
       const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate(), Duration.infinity)
       const get = (speeds = false, promotions = false) =>
-        cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
+        startRefreshing.pipe(
+          Effect.andThen(cached),
+          Effect.map((snapshots) => view(snapshots, speeds, promotions)),
+        )
 
       const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
@@ -1311,9 +1319,16 @@ export const layer = (options?: Options) =>
           )
       })
 
-      if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      // shiftcode: the first read starts it, instead of building this layer.
+      const reading = { started: false }
+      const startRefreshing = Effect.suspend(() => {
+        if (reading.started) return Effect.void
+        reading.started = true
+        if (!background) return Effect.void
+        return refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore, Effect.forkIn(scope))
+      })
 
-      return Service.of({ get, refresh })
+      return Service.of({ get, refresh, used: () => reading.started })
     }),
   )
 

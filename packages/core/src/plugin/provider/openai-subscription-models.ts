@@ -1,5 +1,6 @@
 export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
+import { Product } from "@opencode/util/product"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Equal, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -32,7 +33,12 @@ export const track = Effect.fnUntraced(function* (
   const bus = yield* Bus.Service
   const flags = yield* Flag.Service
   // Same catalog view as the models.dev plugin, so both read one cached copy.
-  const read = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled)).pipe(
+  // shiftcode: the models.dev plugin runs first. If it is turned off, this list alone doesn't load the catalog.
+  const read = Effect.suspend(() =>
+    Product.shiftcode && modelsDev.used?.() === false
+      ? Effect.succeed([])
+      : modelsDev.get(flags.current().model_speeds.enabled),
+  ).pipe(
     Effect.map((data) => {
       const models = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.

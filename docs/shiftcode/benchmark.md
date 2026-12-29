@@ -10,19 +10,19 @@ Stock OpenCode 2.7.0 (the official binary) against ShiftCode Core, both on Sonne
 Claude Agent provider. 12 tasks, 3 runs each, three runs at a time, in interleaved order. Values are for all 12 tasks
 once: the median of 3, with the range.
 
-| | OpenCode 2.7.0 | ShiftCode Core | Change |
-|---|---:|---:|---:|
-| Passed | 33/36 | 33/36 | |
-| Wall time (s) | 280 (279–286) | 260 (248–275) | **-7%** |
-| Tokens generated | 40,479 (39,859–41,084) | 37,005 (35,459–39,496) | **-9%** |
-| of which reasoning | 11,114 | 11,100 | 0% |
-| Prompt tokens, cached | 522,553 (504,236–571,882) | 267,364 (255,295–319,928) | **-49%** |
-| Prompt tokens, new | 82,139 (69,646–82,909) | 69,869 (65,366–72,329) | -15%, within spread |
-| Turns | 47 (44–48) | 44 (42–47) | -6%, within spread |
-| Tool calls | 47 (45–47) | 57 (49–62) | **+21%** |
-| Failed tool calls, missed edits | 0 | 0 | |
-| Time to first token: first, later (s) | 1.7, 0.8 | 1.7, 0.8 | |
-| Harness peak memory (MB) | 774 | 626 | |
+|                                       |            OpenCode 2.7.0 |            ShiftCode Core |              Change |
+| ------------------------------------- | ------------------------: | ------------------------: | ------------------: |
+| Passed                                |                     33/36 |                     33/36 |                     |
+| Wall time (s)                         |             280 (279–286) |             260 (248–275) |             **-7%** |
+| Tokens generated                      |    40,479 (39,859–41,084) |    37,005 (35,459–39,496) |             **-9%** |
+| of which reasoning                    |                    11,114 |                    11,100 |                  0% |
+| Prompt tokens, cached                 | 522,553 (504,236–571,882) | 267,364 (255,295–319,928) |            **-49%** |
+| Prompt tokens, new                    |    82,139 (69,646–82,909) |    69,869 (65,366–72,329) | -15%, within spread |
+| Turns                                 |                47 (44–48) |                44 (42–47) |  -6%, within spread |
+| Tool calls                            |                47 (45–47) |                57 (49–62) |            **+21%** |
+| Failed tool calls, missed edits       |                         0 |                         0 |                     |
+| Time to first token: first, later (s) |                  1.7, 0.8 |                  1.7, 0.8 |                     |
+| Harness peak memory (MB)              |                       774 |                       626 |                     |
 
 Bold changes are beyond the run-to-run spread: each median lies outside the other's range.
 
@@ -44,18 +44,18 @@ Pi 1.12.0 has no Claude Code provider of its own; `pi-claude-bridge` 0.13.4 adds
 This run was stopped early, so it covers 18 task-runs that all four harnesses completed: every task once and six of them
 twice. There is no spread to judge it by. Totals:
 
-| | Oppi | Pi 1.12.0 | ShiftCode Core | OpenCode 2.7.0 |
-|---|---:|---:|---:|---:|
-| Passed | 18/18 | 18/18 | 18/18 | 18/18 |
-| Wall time (s) | 430 | 384 | **350** | 406 |
-| Fastest in | 2 | 2 | **11** | 3 |
-| Tokens generated | 62,899 | 58,038 | **50,555** | 60,267 |
-| Prompt tokens, new | 148,243 | 140,878 | **101,628** | 116,305 |
-| Prompt tokens, cached | **396,486** | 418,156 | 463,570 | 817,291 |
-| Turns | 72 | 74 | **70** | 72 |
-| Tool calls | **55** | 79 | 77 | 70 |
-| First request, median (tokens) | **4,455** | 5,226 | 5,223 | 9,872 |
-| Harness peak memory, median (MB) | 336 | **335** | 688 | 823 |
+|                                  |        Oppi | Pi 1.12.0 | ShiftCode Core | OpenCode 2.7.0 |
+| -------------------------------- | ----------: | --------: | -------------: | -------------: |
+| Passed                           |       18/18 |     18/18 |          18/18 |          18/18 |
+| Wall time (s)                    |         430 |       384 |        **350** |            406 |
+| Fastest in                       |           2 |         2 |         **11** |              3 |
+| Tokens generated                 |      62,899 |    58,038 |     **50,555** |         60,267 |
+| Prompt tokens, new               |     148,243 |   140,878 |    **101,628** |        116,305 |
+| Prompt tokens, cached            | **396,486** |   418,156 |        463,570 |        817,291 |
+| Turns                            |          72 |        74 |         **70** |             72 |
+| Tool calls                       |      **55** |        79 |             77 |             70 |
+| First request, median (tokens)   |   **4,455** |     5,226 |          5,223 |          9,872 |
+| Harness peak memory, median (MB) |         336 |   **335** |            688 |            823 |
 
 Pi and Oppi reach Claude through a different bridge than the other two, which can account for part of the difference in
 time and in new prompt tokens. Token counts were checked against Claude Code's own transcripts for all four.
@@ -70,12 +70,12 @@ choice was made on the same 12 tasks, so expect a somewhat smaller gain elsewher
 
 The same task, model settings and an empty home directory, captured by the trace proxy. Characters, not tokens.
 
-| | System prompt | Tools | Total | Side requests |
-|---|---:|---:|---:|---:|
-| Pi 1.12.0 + Oppi | 1,092 | 2,212 (4 tools) | 3,304 | 0 |
-| Pi 1.12.0 | 2,546 | 2,956 (4) | 5,502 | 0 |
-| ShiftCode Core | 1,682 | 3,894 (6) | 5,576 | 0 |
-| OpenCode 2.7.0 | 12,244 | 13,571 (11) | 25,815 | 1 (title) |
+|                  | System prompt |           Tools |  Total | Side requests |
+| ---------------- | ------------: | --------------: | -----: | ------------: |
+| Pi 1.12.0 + Oppi |         1,092 | 2,212 (4 tools) |  3,304 |             0 |
+| Pi 1.12.0        |         2,546 |       2,956 (4) |  5,502 |             0 |
+| ShiftCode Core   |         1,682 |       3,894 (6) |  5,576 |             0 |
+| OpenCode 2.7.0   |        12,244 |     13,571 (11) | 25,815 |     1 (title) |
 
 In all four, every request repeated the one before it byte for byte and added to the end, so a server's prefix cache
 applies. Switching between Build and Plan reuses 100% of the previous request; between Build and Core, none.
