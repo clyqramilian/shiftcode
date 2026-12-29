@@ -167,6 +167,27 @@ describe("Core agent", () => {
       expect(sent[0]).not.toContain("worktree")
       expect(sent[0]).not.toContain("long")
       expect(sent[0]).toContain("new upstream")
+
+      // As when the session itself allows every action.
+      const open = event("core")
+      const instructions = [
+        { key: "core/environment", text: "the environment" },
+        { key: "core/skill-guidance", text: "every skill" },
+        { key: "core/codemode", text: "the catalog" },
+      ]
+      open.tools.skill = { description: "skill", input: { type: "object" } }
+      open.system = [
+        { type: "text", text: "prompt" },
+        {
+          type: "text",
+          text: instructions.map((item) => item.text).join("\n\n"),
+          metadata: { experimental: { instructions } },
+        },
+      ]
+      yield* hooks.get("context")!(open)
+      expect(open.tools.skill).toBeUndefined()
+      expect(open.system.map((part) => part.text)).toEqual(["prompt", "the environment"])
+
       const build = event("build")
       yield* hooks.get("context")!(build)
       expect(build.tools).toEqual(event("build").tools)

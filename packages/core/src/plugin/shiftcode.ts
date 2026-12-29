@@ -7,11 +7,12 @@ import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionContext } from "@opencode/plugin/effect/session"
 import { LocalServer } from "@opencode/util/local-server"
 import { isRecord } from "@opencode/util/record"
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { App } from "../app.js"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
+import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { Provider } from "../provider.js"
 import { SessionCompaction } from "../session/compaction.js"
@@ -130,6 +131,9 @@ export const Core = define({
           // Some tools, such as the worktree ones, ask for `edit` and would come along with it.
           if (Permission.Policy.isActionDenied(policy, name)) delete event.tools[name]
         }
+        // A session that allows everything, as T3 Code's full-access mode does, brings back the instructions for tools
+        // Core doesn't have: every skill's description and the Code Mode catalog.
+        event.system = event.system.map((part) => withoutUnusable(part, event.tools))
       }).pipe(Effect.catch(() => Effect.void))
     yield* ctx.session.hook("context", shorten)
     yield* ctx.session.hook("compaction", shorten)
@@ -344,5 +348,34 @@ function describe(schema: SessionContext["tools"][string]["input"], descriptions
     ),
   }
 }
+
+/** Which tool each instruction source is for. */
+const GUIDES: Record<string, string> = {
+  "core/skill-guidance": "skill",
+  "core/codemode": "execute",
+  "core/codemode-file": "execute",
+  "core/codemode-agents": "execute",
+  "core/mcp-guidance": "execute",
+}
+
+/** The instructions part without the sources whose tool the request doesn't offer. */
+function withoutUnusable(part: SessionContext["system"][number], tools: SessionContext["tools"]) {
+  const sources = Option.getOrUndefined(decodeSources(part.metadata))?.experimental.instructions
+  if (!sources) return part
+  const kept = sources.filter((source) => {
+    const tool = GUIDES[source.key]
+    return tool === undefined || tools[tool] !== undefined
+  })
+  if (kept.length === sources.length) return part
+  return { ...part, text: Instructions.join(kept), metadata: { experimental: { instructions: kept } } }
+}
+
+const decodeSources = Schema.decodeUnknownOption(
+  Schema.Struct({
+    experimental: Schema.Struct({
+      instructions: Schema.Array(Schema.Struct({ key: Instructions.Key, text: Schema.String })),
+    }),
+  }),
+)
 
 const inCore = (action: string) => CORE_ACTIONS.includes(action) || action === "external_directory"
