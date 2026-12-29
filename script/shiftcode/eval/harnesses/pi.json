@@ -32,9 +32,7 @@
                 "high": "high",
                 "xhigh": "xhigh"
               },
-              "input": [
-                "text"
-              ],
+              "input": ["text"],
               "contextWindow": "{context}",
               "maxTokens": "{output}"
             }

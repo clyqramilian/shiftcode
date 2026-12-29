@@ -1,15 +1,6 @@
 {
   "description": "ShiftCode with its default agent, Core. --var shiftcode.bin=<path> runs a test build.",
-  "cmd": [
-    "{bin}",
-    "run",
-    "--format",
-    "json",
-    "--auto",
-    "--standalone",
-    "--archived",
-    "{prompt}"
-  ],
+  "cmd": ["{bin}", "run", "--format", "json", "--auto", "--standalone", "--archived", "{prompt}"],
   "env": {
     "HOME": "{sandbox}/home",
     "GOCACHE": "{userHome}/Library/Caches/go-build",

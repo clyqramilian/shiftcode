@@ -1,13 +1,7 @@
 {
   "description": "Stock OpenCode on a Claude model through its Claude Agent provider, which runs the installed, signed-in `claude`.",
   "proxy": false,
-  "setup": [
-    [
-      "{repo}/script/shiftcode/eval/connect-claude.sh",
-      "{bin}",
-      "{model}"
-    ]
-  ],
+  "setup": [["{repo}/script/shiftcode/eval/connect-claude.sh", "{bin}", "{model}"]],
   "cmd": [
     "{bin}",
     "run",

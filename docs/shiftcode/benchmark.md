@@ -36,8 +36,29 @@ What this does and does not show:
 - **It understates the difference in prompt size.** The Claude Agent provider sends Claude Code's own system prompt with
   either harness and leaves out OpenCode's. The first request was 9,910 tokens against 5,262.
 - **There are no cold runs.** Anthropic manages that cache. Prefill and decode speed are not reported.
-- **Pi and Oppi are missing.** Pi has no provider that uses Claude Code's sign-in.
 - Other work was running on the Mac, spread over both harnesses.
+
+### With Pi and Oppi: a partial run
+
+Pi 1.12.0 has no Claude Code provider of its own; `pi-claude-bridge` 0.13.4 adds one that also runs the installed `claude`.
+This run was stopped early, so it covers 18 task-runs that all four harnesses completed: every task once and six of them
+twice. There is no spread to judge it by. Totals:
+
+| | Oppi | Pi 1.12.0 | ShiftCode Core | OpenCode 2.7.0 |
+|---|---:|---:|---:|---:|
+| Passed | 18/18 | 18/18 | 18/18 | 18/18 |
+| Wall time (s) | 430 | 384 | **350** | 406 |
+| Fastest in | 2 | 2 | **11** | 3 |
+| Tokens generated | 62,899 | 58,038 | **50,555** | 60,267 |
+| Prompt tokens, new | 148,243 | 140,878 | **101,628** | 116,305 |
+| Prompt tokens, cached | **396,486** | 418,156 | 463,570 | 817,291 |
+| Turns | 72 | 74 | **70** | 72 |
+| Tool calls | **55** | 79 | 77 | 70 |
+| First request, median (tokens) | **4,455** | 5,226 | 5,223 | 9,872 |
+| Harness peak memory, median (MB) | 336 | **335** | 688 | 823 |
+
+Pi and Oppi reach Claude through a different bridge than the other two, which can account for part of the difference in
+time and in new prompt tokens. Token counts were checked against Claude Code's own transcripts for all four.
 
 ### The prompt was chosen on these tasks
 

@@ -1,15 +1,6 @@
 {
   "description": "Stock OpenCode on an OpenAI-compatible server. --var opencode.bin=<path> picks the binary.",
-  "cmd": [
-    "{bin}",
-    "run",
-    "--format",
-    "json",
-    "--auto",
-    "--standalone",
-    "--archived",
-    "{prompt}"
-  ],
+  "cmd": ["{bin}", "run", "--format", "json", "--auto", "--standalone", "--archived", "{prompt}"],
   "env": {
     "HOME": "{sandbox}/home",
     "GOCACHE": "{userHome}/Library/Caches/go-build",

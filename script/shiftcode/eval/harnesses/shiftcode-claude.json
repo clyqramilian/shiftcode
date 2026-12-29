@@ -1,13 +1,7 @@
 {
   "description": "ShiftCode Core on a Claude model through the Claude Agent provider.",
   "proxy": false,
-  "setup": [
-    [
-      "{repo}/script/shiftcode/eval/connect-claude.sh",
-      "{bin}",
-      "{model}"
-    ]
-  ],
+  "setup": [["{repo}/script/shiftcode/eval/connect-claude.sh", "{bin}", "{model}"]],
   "cmd": [
     "{bin}",
     "run",

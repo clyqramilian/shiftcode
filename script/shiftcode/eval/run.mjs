@@ -37,7 +37,7 @@ async function main() {
   if (!args.harness.length) fail("Pass at least one --harness (a name in harnesses/ or a path), or --selftest.")
   const harnesses = args.harness.map(loadHarness)
   for (const harness of harnesses) {
-    const bin = String(substitute(harness.cmd[0], substitute(harness.vars, { repo: repoRoot })))
+    const bin = String(substitute(harness.cmd[0], substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() })))
     if (spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin]).status !== 0)
       fail(`${harness.label}: cannot run ${bin}. Install it, or pass --var ${harness.label}.bin=<path>.`)
   }
@@ -75,6 +75,10 @@ async function main() {
   const work = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const result = await runOne(next.task, next.harness, next.run, out)
+      if (result.slept) {
+        console.log(`SLEPT ${result.harness} ${result.task} #${result.run}: the machine slept during it, not recorded`)
+        continue
+      }
       // Killed from outside, not by the timeout: it says nothing about the harness, so a rerun with --out repeats it.
       if (!result.timed_out && (result.exit_code === null || result.exit_code > 128)) {
         console.log(`KILLED ${result.harness} ${result.task} #${result.run}: not recorded`)
@@ -104,7 +108,7 @@ async function setup(harness, out) {
   fs.rmSync(template, { recursive: true, force: true })
   fs.mkdirSync(template, { recursive: true })
   const vars = {
-    ...substitute(harness.vars, { repo: repoRoot }),
+    ...substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() }),
     repo: repoRoot,
     userHome: os.homedir(),
     sandbox: template,
@@ -154,7 +158,7 @@ async function runOne(task, harness, run, out) {
   const salt = reset === "salt" ? `${path.basename(out)}/${harness.label}/${task.id}/${run}/${Date.now()}` : ""
   const proxy = proxied ? await startProxy(0, tracePath, salt) : undefined
   const vars = {
-    ...substitute(harness.vars, { repo: repoRoot }),
+    ...substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() }),
     prompt: task.prompt,
     workdir,
     sandbox,
@@ -182,8 +186,14 @@ async function runOne(task, harness, run, out) {
   fs.writeFileSync(path.join(dir, "test.txt"), test.stdout + test.stderr)
 
   const trace = readJsonl(tracePath)
-  const usage = proxied ? proxyUsage(trace) : eventUsage(agent.stdout, sandbox)
-  const tools = harness.output === "opencode-json" ? opencodeTools(agent.stdout) : proxyTools(trace)
+  const piEvents = harness.output === "pi-json"
+  const usage = proxied ? proxyUsage(trace) : piEvents ? piUsage(agent.stdout) : eventUsage(agent.stdout, sandbox)
+  const tools =
+    harness.output === "opencode-json"
+      ? opencodeTools(agent.stdout)
+      : piEvents
+        ? piTools(agent.stdout)
+        : proxyTools(trace)
   if (!args.keep) for (const item of [workdir, sandbox]) fs.rmSync(item, { recursive: true, force: true })
   return {
     task: task.id,
@@ -195,6 +205,7 @@ async function runOne(task, harness, run, out) {
     pass: test.code === 0,
     exit_code: agent.code,
     timed_out: agent.timedOut,
+    ...(agent.slept ? { slept: true } : {}),
     wall_s,
     ...usage,
     ...tools,
@@ -232,32 +243,79 @@ function proxyUsage(trace) {
 // Without a proxy: the usage the provider reported for each step, and first-token times from the sandbox's database.
 // Title and other side requests are not in these events, so `side_requests` stays unset rather than claiming none.
 function eventUsage(stdout, sandbox) {
-  const steps = events(stdout)
-    .filter((e) => e.type === "step_finish")
-    .map((e) => e.part.tokens)
-  const rows = steps.map((t) => ({
-    // What the provider had to process: uncached input and what it wrote to its cache.
-    fresh: (t.input ?? 0) + (t.cache?.write ?? 0),
-    cached: t.cache?.read ?? 0,
-    output: (t.output ?? 0) + (t.reasoning ?? 0),
-    reasoning: t.reasoning ?? 0,
-  }))
+  const list = events(stdout)
   const ttft = firstTokens(sandbox)
   return {
-    requests: steps.length,
+    ...stepUsage(
+      list
+        .filter((e) => e.type === "step_finish")
+        .map(({ part: { tokens: t } }) => ({
+          // What the provider had to process: uncached input and what it wrote to its cache.
+          fresh: (t.input ?? 0) + (t.cache?.write ?? 0),
+          cached: t.cache?.read ?? 0,
+          output: (t.output ?? 0) + (t.reasoning ?? 0),
+          reasoning: t.reasoning ?? 0,
+        })),
+    ),
+    ttft_first_ms: ttft[0],
+    ttft_ms: ttft,
+    tool_output_chars: list
+      .filter((e) => e.type === "tool_use")
+      .reduce((n, e) => n + String(e.part.state.output ?? e.part.state.error ?? "").length, 0),
+    errors: list.filter((e) => e.type === "error").length,
+  }
+}
+
+// Pi's `--mode json`. Its events carry no time of the first token, so none is reported. The bridge gives reasoning
+// tokens inside `output`.
+function piUsage(stdout) {
+  const list = events(stdout)
+  const replies = list.flatMap((e) => (e.type === "message_end" && e.message.role === "assistant" ? [e.message] : []))
+  return {
+    ...stepUsage(
+      replies.map(({ usage: u }) => ({
+        fresh: (u.input ?? 0) + (u.cacheWrite ?? 0),
+        cached: u.cacheRead ?? 0,
+        output: u.output ?? 0,
+        reasoning: u.reasoning ?? 0,
+      })),
+    ),
+    tool_output_chars: list
+      .filter((e) => e.type === "tool_execution_end")
+      .flatMap((e) => e.result?.content ?? [])
+      .reduce((n, part) => n + (part.text?.length ?? 0), 0),
+    errors: replies.filter((message) => message.stopReason === "error").length,
+  }
+}
+
+function piTools(stdout) {
+  const calls = events(stdout).filter((e) => e.type === "tool_execution_end")
+  // A command that ran and exited non-zero is an answer, not a failed call; OpenCode does not count those either.
+  const failed = calls.filter(
+    (e) =>
+      e.isError && e.result?.structuredContent?.exit_code === undefined && !/exit code|exited with/i.test(piText(e)),
+  )
+  return {
+    tool_calls: calls.length,
+    tool_errors: failed.length,
+    edit_misses: failed.filter((e) => e.toolName === "edit").length,
+  }
+}
+
+function piText(e) {
+  return (e.result?.content ?? []).map((part) => part.text ?? "").join("")
+}
+
+function stepUsage(rows) {
+  return {
+    requests: rows.length,
     prompt_tokens: total(rows, "fresh"),
     cached_tokens: total(rows, "cached"),
     gen_tokens: total(rows, "output"),
     reasoning_tokens: total(rows, "reasoning"),
-    ttft_first_ms: ttft[0],
-    ttft_ms: ttft,
     first_prompt_tokens: rows[0] ? rows[0].fresh + rows[0].cached : 0,
     first_cached_tokens: rows[0]?.cached ?? 0,
     max_prompt_tokens: Math.max(0, ...rows.map((r) => r.fresh + r.cached)),
-    tool_output_chars: events(stdout)
-      .filter((e) => e.type === "tool_use")
-      .reduce((n, e) => n + String(e.part.state.output ?? e.part.state.error ?? "").length, 0),
-    errors: events(stdout).filter((e) => e.type === "error").length,
   }
 }
 
@@ -359,6 +417,13 @@ function exec(cmd, cmdArgs, options) {
     const stdout = []
     const stderr = []
     let timedOut = false
+    // Timers stop while the machine sleeps, so a long gap between ticks means the run says nothing about the harness.
+    let slept = false
+    let tick = Date.now()
+    const watch = setInterval(() => {
+      if (Date.now() - tick > 20_000) slept = true
+      tick = Date.now()
+    }, 1000)
     // Resident memory of the harness and everything it started, sampled twice a second.
     let peakRssKb = 0
     const sampler = options.memory
@@ -378,9 +443,11 @@ function exec(cmd, cmdArgs, options) {
     const finish = (code) => {
       clearTimeout(timer)
       clearInterval(sampler)
+      clearInterval(watch)
       resolve({
         code,
         timedOut,
+        slept,
         peakRssMb: Math.round(peakRssKb / 1024),
         stdout: Buffer.concat(stdout).toString(),
         stderr: Buffer.concat(stderr).toString(),
