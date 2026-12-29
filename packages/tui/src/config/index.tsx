@@ -58,6 +58,15 @@ export const Plugin = Schema.Union([
 export const DiffSource = Schema.Union([Vcs.Mode, Schema.Literal("turn")])
 export type DiffSource = Schema.Schema.Type<typeof DiffSource>
 
+export const CopyMode = Schema.Literals(["manual", "select", "primary", "both"])
+export type CopyMode = Schema.Schema.Type<typeof CopyMode>
+
+export function copyMode(config: Pick<Info, "terminal">): CopyMode {
+  if (config.terminal?.copy) return config.terminal.copy
+  if (process.platform === "win32") return "manual"
+  return process.platform === "linux" ? "both" : "select"
+}
+
 export const Cursor = Schema.Struct({
   style: Schema.optional(Schema.Literals(["block", "underline", "line", "default"])).annotate({
     description: "Cursor shape. Use 'default' to preserve the terminal setting",
@@ -132,8 +141,9 @@ export const Info = Schema.Struct({
   terminal: Schema.optional(
     Schema.Struct({
       title: Schema.optional(Schema.Boolean).annotate({ description: "Update the terminal window title" }),
-      copy: Schema.optional(Schema.Literals(["manual", "select"])).annotate({
-        description: "Copy text manually or immediately after selecting it",
+      copy: Schema.optional(CopyMode).annotate({
+        description:
+          "Copy text manually, or on selection to the clipboard ('select'), the primary selection for middle-click paste ('primary'), or both",
       }),
     }),
   ).annotate({ description: "Terminal integration settings" }),
@@ -147,6 +157,9 @@ export const Info = Schema.Struct({
       }),
       image_preview: Schema.optional(Schema.Boolean).annotate({
         description: "Show image attachment previews above the prompt input",
+      }),
+      hints: Schema.optional(Schema.Boolean).annotate({
+        description: "Show the agent and command palette shortcut hints under the prompt input",
       }),
     }),
   ).annotate({ description: "Prompt input behavior" }),
@@ -261,20 +274,6 @@ export const Info = Schema.Struct({
   }),
   mouse: Schema.optional(Schema.Boolean).annotate({ description: "Enable terminal mouse capture" }),
   cursor: Schema.optional(Cursor),
-  autostart: Schema.optional(
-    Schema.Struct({
-      lmstudio: Schema.optional(Schema.Boolean).annotate({
-        description: "Start the LM Studio server (port 1234) when shiftcode opens, unless it already runs",
-      }),
-      moeshift: Schema.optional(Schema.Boolean).annotate({
-        description: "Start MoEShift (port 8080) when shiftcode opens, unless it already runs",
-      }),
-    }),
-  ).annotate({ description: "shiftcode: local model servers to start with the interface" }),
-  warmup: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "shiftcode: send the prompt of your next request to a local model server ahead of time: a new session's system prompt and tools, and an idle session's history with your draft while you type (default true in release builds)",
-  }),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -379,11 +378,28 @@ export function ConfigProvider(props: {
   const host = props.service
   const apply = (info: Info) => setConfig(reconcile(resolve(info, props.options ?? { terminalSuspend: true })))
   let pending: Promise<unknown> = Promise.resolve()
+  // Saves run in order, but only the newest queued save applies its result: applying a superseded one would show
+  // an intermediate state (e.g. a theme preview the user moved past) until the queue drains.
+  let latest = 0
+  // The newest successful result that was skipped. If the newest save then fails, this is what the file holds.
+  let skipped: Info | undefined
+  const settle = (id: number, info: Info) => {
+    if (id !== latest) {
+      skipped = info
+      return
+    }
+    skipped = undefined
+    apply(info)
+  }
   const update: Interface["update"] = async (update) => {
     if (!host) throw new Error("Config updates are not available")
+    const id = ++latest
     const save = pending.then(async () => {
-      const info = await host.update(update)
-      apply(info)
+      const info = await host.update(update).catch((error) => {
+        if (id === latest && skipped) settle(id, skipped)
+        throw error
+      })
+      settle(id, info)
       return info
     })
     pending = save.catch(() => {})
@@ -391,9 +407,11 @@ export function ConfigProvider(props: {
   }
   const watchers = host?.path
     ? watchFile(host.path, () => {
+        const id = latest
         pending = pending
           .then(() => host.get())
-          .then(apply)
+          // A save queued after this reload applies a newer state that already includes the file's contents.
+          .then((info) => settle(id, info))
           .catch(() => {})
       })
     : []
@@ -442,6 +460,12 @@ export function useNewDesigns() {
 export function useSessionFindExperiment() {
   const config = useConfig()
   return () => config.data.experimental?.["session-find"] === true
+}
+
+/** Reactive accessor for the temporary "compaction_fold" experiment. */
+export function useCompactionFoldExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.compaction_fold === true
 }
 
 /** Reactive accessor for the temporary "client-mcp" experiment. */

@@ -16,15 +16,22 @@ const METRICS = [
   ["cached_tokens", "Prompt tokens cached"],
   ["gen_s", "Generation (s)"],
   ["gen_tokens", "Tokens generated"],
-  ["requests", "Requests"],
+  ["reasoning_tokens", "of which reasoning"],
+  ["requests", "Requests (turns)"],
+  ["tool_calls", "Tool calls"],
   ["tool_output_chars", "Tool output (chars)"],
   ["tool_errors", "Failed tool calls"],
   ["edit_misses", "Edit misses"],
 ]
 
 // Runs on a warm server are a different config: they never mix with cold ones. Results from before
-// cold starts existed have no `cache` and were warm.
-const config = (r) => (r.cache === "cold" ? r.harness : `${r.harness} (warm)`)
+// cold starts existed have no `cache` and were warm. `provider`: a hosted model whose cache no run can reset.
+const config = (r) => (r.cache === "cold" || r.cache === "provider" ? r.harness : `${r.harness} (warm)`)
+
+// What a run could not measure is absent from its result, and absent here, instead of counting as zero. Results from a
+// server without timings carry zeros for its seconds, so those count only when the server reported them.
+const measured = (key) => (r) =>
+  r[key] !== undefined && (!["prefill_s", "gen_s"].includes(key) || (r.server_timings ?? true))
 
 export function summarize(results) {
   const labels = [...new Set(results.map(config))]
@@ -38,6 +45,7 @@ export function summarize(results) {
       const complete = runs.filter((run) => tasks.every((task) => mine.some((r) => r.task === task && r.run === run)))
       const suite = Object.fromEntries(
         METRICS.map(([key]) => {
+          if (!mine.every(measured(key))) return [key, undefined]
           const totals = complete.map((run) =>
             total(
               mine.filter((r) => r.run === run),
@@ -58,7 +66,11 @@ export function summarize(results) {
           cache_ratio: cached / (cached + total(mine, "prompt_tokens") || 1),
           server_timings: mine.every((r) => r.server_timings),
           timed_out: mine.filter((r) => r.timed_out).length,
-          cold: mine[0].cache === "cold",
+          cache: mine[0].cache ?? "warm",
+          first_prompt: median(mine.map((r) => r.first_prompt_tokens)),
+          ttft_first: medianOf(mine, (r) => (r.ttft_first_ms === undefined ? [] : [r.ttft_first_ms])),
+          ttft_later: medianOf(mine, (r) => (r.ttft_ms ?? []).slice(1)),
+          peak_rss: medianOf(mine, (r) => (r.harness_peak_rss_mb ? [r.harness_peak_rss_mb] : [])),
           cold_but_cached: mine.filter((r) => r.cache === "cold" && r.first_cached_tokens > 0).length,
           suite,
           tasks: Object.fromEntries(
@@ -69,7 +81,12 @@ export function summarize(results) {
                 {
                   runs: rs.length,
                   passed: rs.filter((r) => r.pass).length,
-                  ...Object.fromEntries(METRICS.map(([key]) => [key, median(rs.map((r) => r[key] ?? 0))])),
+                  ...Object.fromEntries(
+                    METRICS.map(([key]) => [
+                      key,
+                      rs.every(measured(key)) ? median(rs.map((r) => r[key] ?? 0)) : undefined,
+                    ]),
+                  ),
                 },
               ]
             }),
@@ -96,20 +113,24 @@ export function report(results, compare) {
     lines.push(`| ${name} | ${labels.map((l) => fmtSpread(summary[l].suite[key])).join(" | ")} |`)
   lines.push(`| Cache hit rate | ${labels.map((l) => pct(summary[l].cache_ratio)).join(" | ")} |`)
   lines.push(`| Timed out | ${labels.map((l) => summary[l].timed_out).join(" | ")} |`)
-  lines.push(`| Server cache at start | ${labels.map((l) => (summary[l].cold ? "cold" : "warm")).join(" | ")} |`)
+  for (const [key, name, unit] of [
+    ["first_prompt", "First request, median (tokens)", 1],
+    ["ttft_first", "Time to first token, first request, median (s)", 1000],
+    ["ttft_later", "Time to first token, later requests, median (s)", 1000],
+    ["peak_rss", "Harness peak memory, median (MB)", 1],
+  ])
+    lines.push(
+      `| ${name} | ${labels.map((l) => (summary[l][key] === undefined ? NOT_MEASURED : num(summary[l][key] / unit))).join(" | ")} |`,
+    )
+  lines.push(
+    `| Cache at start | ${labels.map((l) => (summary[l].cache === "provider" ? "provider-managed" : summary[l].cache)).join(" | ")} |`,
+  )
   const leaky = labels.filter((l) => summary[l].cold_but_cached)
   if (leaky.length)
     lines.push(
       "",
-      `Some cold runs started with cached tokens (${leaky.map((l) => `${l}: ${summary[l].cold_but_cached}`).join(", ")}): the server kept prompt state after its slots were erased. Use --restart-cmd for a fully cold start.`,
+      `Some cold runs started with cached tokens (${leaky.map((l) => `${l}: ${summary[l].cold_but_cached}`).join(", ")}): the server kept prompt state after the reset. Use --reset restart for a fully cold start.`,
     )
-  const noTimings = labels.filter((l) => !summary[l].server_timings)
-  if (noTimings.length)
-    lines.push(
-      "",
-      `No llama.cpp timings for ${noTimings.join(", ")} in some runs: prompt processing and generation seconds are missing there, and token counts come from \`usage\`.`,
-    )
-
   for (const label of labels) {
     lines.push("", `## ${label} by task`, "", "Medians per task.", "")
     lines.push(
@@ -150,19 +171,19 @@ function ab(summary, a, b) {
   }
 
   const tasks = Object.keys(A.tasks).filter((t) => B.tasks[t])
-  lines.push("", `| Task | Passed ${a} → ${b} | Prefill s ${a} → ${b} | Wall s ${a} → ${b} |`, "|---|---:|---:|---:|")
+  lines.push("", `| Task | Passed ${a} → ${b} | Requests ${a} → ${b} | Wall s ${a} → ${b} |`, "|---|---:|---:|---:|")
   for (const t of tasks) {
     const x = A.tasks[t]
     const y = B.tasks[t]
     lines.push(
-      `| ${t} | ${x.passed}/${x.runs} → ${y.passed}/${y.runs} | ${num(x.prefill_s)} → ${num(y.prefill_s)} (${change(x.prefill_s, y.prefill_s)}) | ${num(x.wall_s)} → ${num(y.wall_s)} (${change(x.wall_s, y.wall_s)}) |`,
+      `| ${t} | ${x.passed}/${x.runs} → ${y.passed}/${y.runs} | ${num(x.requests)} → ${num(y.requests)} (${change(x.requests, y.requests)}) | ${num(x.wall_s)} → ${num(y.wall_s)} (${change(x.wall_s, y.wall_s)}) |`,
     )
   }
   const better = (key) => tasks.filter((t) => B.tasks[t][key] < A.tasks[t][key]).length
   const worse = (key) => tasks.filter((t) => B.tasks[t][key] > A.tasks[t][key]).length
   lines.push(
     "",
-    `${b} had lower median prompt processing on ${better("prefill_s")} of ${tasks.length} tasks (higher on ${worse("prefill_s")}), and lower median wall time on ${better("wall_s")} (higher on ${worse("wall_s")}).`,
+    `${b} needed fewer requests on ${better("requests")} of ${tasks.length} tasks (more on ${worse("requests")}), and lower median wall time on ${better("wall_s")} (higher on ${worse("wall_s")}).`,
   )
   return lines
 }
@@ -176,15 +197,22 @@ function median(values) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
+function medianOf(results, pick) {
+  const values = results.flatMap(pick)
+  return values.length ? median(values) : undefined
+}
+
 function spread(values) {
   if (!values.length) return undefined
   return { median: median(values), min: Math.min(...values), max: Math.max(...values), values }
 }
 
-const num = (n) => (n >= 100 ? Math.round(n).toLocaleString("en-US") : String(Math.round(n * 10) / 10))
+const NOT_MEASURED = "not measured"
+const num = (n) =>
+  n === undefined ? "–" : n >= 100 ? Math.round(n).toLocaleString("en-US") : String(Math.round(n * 10) / 10)
 const pct = (x) => `${Math.round(x * 100)}%`
 const fmtSpread = (s) =>
-  s ? (s.min === s.max ? num(s.median) : `${num(s.median)} (${num(s.min)}–${num(s.max)})`) : "–"
+  s ? (s.min === s.max ? num(s.median) : `${num(s.median)} (${num(s.min)}–${num(s.max)})`) : NOT_MEASURED
 
 function change(from, to) {
   if (from === to) return "0%"

@@ -51,13 +51,14 @@ export const Plugin = {
               }
             : { codemode: false, permission: "edit" },
           description:
-            "Create or overwrite a file, creating parent directories as needed. Use edit for partial changes.",
+            "Writes a file to the local filesystem, overwriting if one exists.\n\nMissing parent directories are created automatically.\n\nUse this tool to create new files or overwrite existing files. For partial changes, use the edit tool instead.",
           input: Input,
           output: Output,
           execute: (input, context) =>
             fileWrite.write(input, context).pipe(
               Effect.map((written) => ({
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
+                metadata: { files: [written.diff] },
               })),
               Effect.mapError((error) => new ToolFailure({ message: `Unable to write ${input.path}`, error })),
             ),

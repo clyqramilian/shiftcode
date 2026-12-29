@@ -1,10 +1,8 @@
+import { Product } from "@opencode/util/product"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_LOCAL, OPENCODE_VERSION } from "../version"
-
-// shiftcode release builds (channel `shiftcode`) are built from source and never self-update.
-export const SHIFTCODE = OPENCODE_CHANNEL === "shiftcode"
 import { Context, Duration, Effect, FileSystem, Layer, Option, Ref, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { parse, type ParseError } from "jsonc-parser"
@@ -13,6 +11,9 @@ import { stripVTControlCharacters } from "node:util"
 import { RetainedImage } from "./retained-image"
 import { action, parseReleaseVersion, type Policy } from "./updater-action"
 import { errorMessage } from "../util/error"
+
+// shiftcode: built from source. opencode's release channels would install opencode over it.
+const sourceBuild = OPENCODE_LOCAL || Product.shiftcode
 
 export const methods = ["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"] as const
 
@@ -159,7 +160,13 @@ const make = Effect.gen(function* () {
       .pipe(Effect.flatMap((text) => Effect.try(() => JSON.parse(text))))
     // Source invocations run inside Bun or Node, which may themselves be npm packages.
     if (!/^@opencode(?:-ai)?\/cli(?:-node)?$/.test(manifest.name)) return
-    if (Object.values(manifest.bin ?? {}).some((bin) => path.resolve(directory, bin) === executable))
+    const server = /^opencode-server(?:\.exe)?$/i.test(path.basename(executable))
+    if (
+      Object.values(manifest.bin ?? {}).some((bin) => {
+        const target = path.resolve(directory, bin)
+        return target === executable || (server && path.dirname(target) === path.dirname(executable))
+      })
+    )
       return manifest.name
   }).pipe(Effect.orElseSucceed(() => undefined))
   // "opencode" is Homebrew Core's formula; the others are published to anomalyco/tap.
@@ -199,7 +206,7 @@ const make = Effect.gen(function* () {
   const npm = prefixNpm ?? "npm"
 
   const readPolicy = Effect.fnUntraced(function* () {
-    const values = yield* Effect.forEach(["config.json", "shiftcode.json", "shiftcode.jsonc"], (name) =>
+    const values = yield* Effect.forEach(["config.json", `${Product.config}.json`, `${Product.config}.jsonc`], (name) =>
       fs.readFileString(path.join(global.config, name)).pipe(
         Effect.map(decodePolicy),
         Effect.orElseSucceed(() => undefined),
@@ -230,13 +237,12 @@ const make = Effect.gen(function* () {
       )
   })
 
-  const curlPath = path.resolve(
-    global.home,
-    ".opencode",
-    "bin",
-    process.platform === "win32" ? "opencode.exe" : "opencode",
-  )
-  const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
+  const suffix = process.platform === "win32" ? ".exe" : ""
+  const curlBinaries = yield* Effect.forEach(["opencode", "opencode-server"], (name) => {
+    const file = path.resolve(global.home, ".opencode", "bin", `${name}${suffix}`)
+    return fs.realPath(file).pipe(Effect.orElseSucceed(() => file))
+  })
+  const installedCurl = curlBinaries.includes(executable)
 
   // On Windows a bare `bash` may be the WSL launcher, which cannot run the installer against Windows paths.
   const installerBash = Effect.fnUntraced(function* () {
@@ -255,9 +261,8 @@ const make = Effect.gen(function* () {
   })
 
   const method = Effect.fnUntraced(function* () {
-    // shiftcode has no package-manager install, and opencode's (brew, npm, curl) is not ours to change.
-    if (SHIFTCODE) return undefined
-    if (executable === curlBinary) return "curl"
+    if (Product.shiftcode) return
+    if (installedCurl) return "curl"
     if (installedFormula) return "brew"
     if (installedWinget) return "winget"
     if (!installedPackage || installedOwner) return
@@ -440,11 +445,7 @@ const make = Effect.gen(function* () {
     if (process.platform !== "win32" || method === "brew") return effect
     // Only the installed binary is at stake; source checkouts run inside bun or node.
     const owned =
-      method === "curl"
-        ? executable === curlBinary
-        : method === "winget"
-          ? installedWinget
-          : installedPackage !== undefined
+      method === "curl" ? installedCurl : method === "winget" ? installedWinget : installedPackage !== undefined
     if (!owned) return effect
     return Effect.scoped(RetainedImage.retain(directory, "upgrade").pipe(Effect.andThen(effect))).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -610,10 +611,9 @@ const make = Effect.gen(function* () {
   })
 
   const inspect = Effect.fnUntraced(function* () {
-    // shiftcode is built from source: opencode's update server would replace it with opencode.
-    if (SHIFTCODE || OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
+    if (sourceBuild || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
       yield* Effect.logInfo("update check skipped", {
-        reason: SHIFTCODE || OPENCODE_LOCAL ? "local-install" : "disabled",
+        reason: sourceBuild ? "local-install" : "disabled",
         version: OPENCODE_VERSION,
         channel: OPENCODE_CHANNEL,
       })
@@ -666,7 +666,7 @@ const make = Effect.gen(function* () {
   })
 
   const check = Effect.fn("cli.updater.check")(function* () {
-    if (OPENCODE_LOCAL)
+    if (sourceBuild)
       return {
         type: "unavailable" as const,
         message: "This build runs from a source checkout. Use an installed OpenCode release to check for updates.",

@@ -1,16 +1,18 @@
 export * as SessionContext from "./context.js"
 
-import { Message } from "@opencode/ai/effect"
+import type { Message, ToolDefinition } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
-import { App } from "../app.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
+import { CodeModeFile } from "../codemode/file.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { BlobStore } from "../blob-store.js"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -25,33 +27,40 @@ import { AgentInstructions } from "../instructions/agent.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
-import { Environments } from "../environment/environments.js"
+import { Environments } from "../environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
 import { modelTools } from "../tool/model-policy.js"
-import { ToolProfile } from "../tool/profile.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
-import { EditConstraint } from "./edit-constraint.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
-import { MAX_STEPS_PROMPT } from "./runner/max-steps.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { ThinkingSignature } from "./thinking-signature.js"
+import { SessionBlob } from "./blob.js"
+import type { AttachmentPaths } from "./runner/to-llm-message.js"
+import { SubagentDepth } from "./subagent-depth.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  /**
+   * Tools offered partway through the conversation, after the history a side thread copied, instead of in the leading
+   * tool list, so the thread keeps the main session's cached prompt prefix. They still run through `tools`.
+   */
+  readonly added?: ReadonlyArray<ToolDefinition>
+  readonly replModeKey?: string
 }
 
 export interface Loaded {
@@ -60,7 +69,12 @@ export interface Loaded {
   readonly model: SessionRunnerModel.Resolved
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  /** Stored sequence numbers by message ID, for anchoring in-place tool updates. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
+  readonly added?: ReadonlyArray<ToolDefinition>
+  /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
+  readonly attachmentPaths?: AttachmentPaths
 }
 
 /**
@@ -72,13 +86,18 @@ export interface Loaded {
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
-  /**
-   * shiftcode: `select` for a Session that is not stored, such as the one a prompt warm-up stands in for. It reads
-   * the same sources, so the warm-up's system prompt and tools match the first request of a new Session.
-   */
-  readonly selectUnsaved: (session: SessionSchema.Info) => Effect.Effect<Selection, AgentNotFoundError>
+  /** Replay a primary checkpoint without tool or instruction preflight. A skipped native checkpoint returns undefined. */
+  readonly replay: (
+    sessionID: SessionSchema.ID,
+    checkpoint: SessionMessage.ID,
+  ) => Effect.Effect<ReadonlyArray<Message> | undefined, AgentNotFoundError | SessionRunnerModel.Error>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
+  /**
+   * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
+   * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -95,44 +114,6 @@ export interface Interface {
   readonly request: SessionModelRequest.Interface
 }
 
-/**
- * shiftcode: the primary model request for the next step of a loaded context. The runner and the warm-up of an
- * existing Session both build it here, so the warm-up sends the same prefix as the step that follows it.
- */
-export const primaryRequest = (
-  request: SessionModelRequest.Interface,
-  loaded: Loaded,
-  options: {
-    readonly estimate: NonNullable<SessionModelRequest.Input["inputTokens"]>
-    readonly stepLimitReached?: boolean
-    readonly webSocket?: "session"
-    readonly editFiles?: SessionModelRequest.Input["editFiles"]
-  },
-) => {
-  const transcript = SessionModelRequest.baseTranscript({
-    agent: loaded.agent.info,
-    model: loaded.model,
-    tools: loaded.tools,
-    initial: loaded.initial,
-    messages: loaded.messages,
-  })
-  return request.primary({
-    session: loaded.session,
-    agent: loaded.agent.id,
-    model: loaded.model,
-    tools: loaded.tools,
-    system: transcript.system,
-    messages: options.stepLimitReached
-      ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
-      : transcript.messages,
-    // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-    toolChoice: options.stepLimitReached ? "none" : undefined,
-    webSocket: options.webSocket,
-    inputTokens: options.estimate,
-    ...(options.editFiles ? { editFiles: options.editFiles } : {}),
-  })
-}
-
 /** Location-scoped model-context loader for durable Session Steps. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionContext") {}
 
@@ -140,13 +121,13 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const agents = yield* Agent.Service
-    const app = yield* App.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
     const db = (yield* Database.Service).db
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const blobs = yield* BlobStore.Service
     const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
@@ -165,16 +146,22 @@ const layer = Layer.effect(
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
+    const signatures = yield* ThinkingSignature.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, model.available, request)
+    ) => models.resolve(session, model.available, request).pipe(Effect.map(signatures.apply))
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
-      const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
+      // Never use persistent reasoning just to generate a session title.
+      const titleSession =
+        session.model?.variant === "persistent"
+          ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
+          : session
+      const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
         Effect.orElseSucceed(() => undefined),
       )
       const candidate = yield* Effect.gen(function* () {
@@ -208,50 +195,70 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+    const selectSession = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
-      return yield* selectUnsaved(session)
+      return session
     })
 
-    const selectUnsaved = Effect.fn("SessionContext.selectUnsaved")(function* (session: SessionSchema.Info) {
-      const sessionID = session.id
-      yield* mcpTools.flush
+    const selectAgent = Effect.fnUntraced(function* (session: SessionSchema.Info) {
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      return { ...agent, info: agent.info }
+    })
+
+    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+      const session = yield* selectSession(sessionID)
+      yield* mcpTools.flush
+      const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents, editConstraint] = yield* Effect.all(
+      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
           flags.enabled("full_codemode"),
-          flags.enabled("opencode_api"),
+          flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
-          flags.enabled("edit_constraint"),
+          agentRunner.current,
         ],
         { concurrency: "unbounded" },
       )
+      // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
+      const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
+      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const mode = {
+        full,
+        agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+      }
+      const side = !!session.fork && (yield* store.sideParent(sessionID)) !== undefined
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full, side })
+      const delegate =
+        !Permission.Policy.isActionDenied(policy, "subagent") &&
+        (yield* SubagentDepth.reached(session, store, config)) === undefined
+      if (!delegate) available.hidden.add("subagent")
       const snapshot = yield* registry.snapshot(policy, {
+        mode,
         services,
-        api: Context.make(CodeModeApi.Service, opencodeApi ? api : CodeModeApi.disabled).pipe(
-          Context.add(Location.Service, location),
-        ),
-        ...(codeModeAgents ? { agents: Context.make(CodeModeAgents.Service, agentRunner) } : {}),
-        // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({
-          model: policyModel,
-          websearch: hasWebSearch,
-          fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
-          editConstraint: editConstraint && policyModel?.providerID === EditConstraint.providerID,
-        }),
+        // `opencode://` reaches this server's own API, which a confined workspace environment must not.
+        api: Context.make(
+          CodeModeApi.Service,
+          environment.id === Environment.localID ? api : CodeModeApi.unavailable,
+        ).pipe(Context.add(Location.Service, location)),
+        agents: agentRunner,
+        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
+        tools: available,
       })
-      const profile = ToolProfile.get(Config.latest(yield* config.entries(), "experimental")?.tool_profile)
-      const tools = profile ? { ...snapshot, profile } : snapshot
+      const added = side ? snapshot.definitions.filter((definition) => definition.name === "handoff") : []
+      const tools =
+        added.length === 0
+          ? snapshot
+          : { ...snapshot, definitions: snapshot.definitions.filter((definition) => !added.includes(definition)) }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -268,13 +275,14 @@ const layer = Layer.effect(
       )
       return {
         session,
-        agent: { ...agent, info: agent.info },
+        agent,
         // Ordered from most to least shared across sessions so the baseline stays a reusable
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
-          CodeModeInstructions.make(tools.codeModeCatalog, { compact: App.shiftcodeDefaults(app) }),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
+          CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -287,28 +295,58 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(added.length === 0 ? {} : { added }),
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
+    })
+
+    const attachmentPaths = Effect.fn("SessionContext.attachmentPaths")(function* (
+      messages: ReadonlyArray<SessionMessage.Info>,
+    ) {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.attachmentPaths(blobs, messages)
+    })
+
+    const primary = Effect.fnUntraced(function* (
+      session: SessionSchema.Info,
+      agent: Selection["agent"],
+      instructions?: Instructions.List,
+    ) {
+      const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
+      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
+      const messages = history.entries.map((entry) => entry.message)
+      const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
+      return {
+        model,
+        initial: history.initial,
+        messages,
+        messageSeqs,
+        attachmentPaths: yield* attachmentPaths(messages),
+      }
+    })
+
+    const replay = Effect.fn("SessionContext.replay")(function* (
+      sessionID: SessionSchema.ID,
+      checkpoint: SessionMessage.ID,
+    ) {
+      const session = yield* selectSession(sessionID)
+      const agent = yield* selectAgent(session)
+      const loaded = yield* primary(session, agent)
+      if (loaded.messages[0]?.id !== checkpoint) return
+      return SessionModelRequest.replay(loaded).messages
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
-      const history = yield* SessionHistory.entriesForRunner(
-        db,
-        selection.session.id,
-        selection.instructions,
-        model.ref,
-      )
       return {
         session: selection.session,
         agent: selection.agent,
-        model,
-        initial: history.initial,
-        messages: history.entries.map((entry) => entry.message),
         tools: selection.tools,
+        added: selection.added,
+        ...(yield* primary(selection.session, selection.agent, selection.instructions)),
       }
     })
 
-    return Service.of({ select, selectUnsaved, load, resolveModel, selectTitle, request })
+    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
   }),
 )
 
@@ -320,11 +358,13 @@ const minimalVariant = (info: Model.Info) =>
 
 /**
  * `none` and `minimal` always reduce reasoning. `low` can enable reasoning on a model whose default
- * does not reason, so it is only used when it ranks below the variant the session selected.
+ * does not reason, so it is only used when it ranks below the session's effective variant (falling
+ * back to `info.experimental?.defaultVariant` when unset or `"default"`).
  */
 const lowerVariant = (info: Model.Info, selected: Model.VariantID | undefined) => {
+  const effective = selected === undefined || selected === "default" ? info.experimental?.defaultVariant : selected
   const rank = (id: Model.VariantID | undefined) => info.variants.findIndex((item) => item.id === id)
-  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(selected)))
+  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(effective)))
 }
 
 export const node = makeLocationNode({
@@ -332,7 +372,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
-    App.node,
+    BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
     Config.node,
@@ -357,6 +397,7 @@ export const node = makeLocationNode({
     SessionModelRequest.node,
     SessionStore.node,
     SkillInstructions.node,
+    ThinkingSignature.node,
     Tool.node,
     WebSearch.node,
   ],

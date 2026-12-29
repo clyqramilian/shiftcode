@@ -1,5 +1,6 @@
 export * as PlanPlugin from "./plan.js"
 
+import { Product } from "@opencode/util/product"
 import { ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Agent } from "@opencode/schema/agent"
@@ -7,7 +8,6 @@ import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import path from "path"
 import { Permission } from "../permission.js"
-import { AgentPlugin } from "./agent.js"
 
 const plan = Agent.ID.make("plan")
 
@@ -24,7 +24,7 @@ export const Plugin = define({
   id: "opencode.plan",
   effect: Effect.fn(function* (ctx) {
     const global = yield* Global.Service
-    const directory = path.join(global.home, ".shiftcode", "plan")
+    const directory = path.join(global.home, `.${Product.config}`, "plan")
     yield* ctx.agent.transform((editor) => {
       editor.update(plan, (item) => {
         item.name = Agent.Name.make("Plan")
@@ -34,8 +34,7 @@ export const Plugin = define({
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
-        // shiftcode: the same tools as Build, so switching between them keeps MoEShift's cached prompt.
-        item.permissions.push(...AgentPlugin.leanDeny(ctx.app))
+        item.permissions.push({ action: "opencode_api", resource: "*", effect: "deny" })
       })
     })
 

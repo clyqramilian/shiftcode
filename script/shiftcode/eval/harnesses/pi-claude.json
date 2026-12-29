@@ -1,0 +1,42 @@
+{
+  "description": "Stock Pi on a Claude model through the pi-claude-bridge extension, which runs the installed, signed-in `claude`. Install it with `pi install npm:pi-claude-bridge`.",
+  "proxy": false,
+  "files": {
+    "pi/claude-bridge.json": {
+      "provider": {
+        "pathToClaudeCodeExecutable": "{claude}",
+        "userSettings": false
+      }
+    }
+  },
+  "cmd": [
+    "{bin}",
+    "-p",
+    "--mode",
+    "json",
+    "--no-session",
+    "--no-skills",
+    "--no-extensions",
+    "--no-mcp",
+    "--extension",
+    "{bridge}",
+    "--provider",
+    "claude-bridge",
+    "--model",
+    "{model}",
+    "--thinking",
+    "{effort}",
+    "{prompt}"
+  ],
+  "env": {
+    "PI_CODING_AGENT_DIR": "{sandbox}/pi"
+  },
+  "vars": {
+    "bin": "pi",
+    "claude": "{userHome}/.local/bin/claude",
+    "bridge": "{userHome}/.pi/agent/npm/node_modules/pi-claude-bridge/src/index.ts",
+    "model": "claude-sonnet-5-6",
+    "effort": "high"
+  },
+  "output": "pi-json"
+}

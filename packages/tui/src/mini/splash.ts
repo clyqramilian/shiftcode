@@ -2,6 +2,7 @@
 //
 // The entry header is a single flex row; the exit banner retains its cell-based
 // logo and resume information. Both become immutable terminal history.
+import { Product } from "@opencode/util/product"
 import {
   BoxRenderable,
   type ColorInput,
@@ -15,7 +16,7 @@ import {
 } from "@opentui/core"
 import { Locale } from "../util/locale"
 import { stringWidth } from "../util/string-width"
-import { mark as logoMark } from "../logo"
+import { go } from "../logo"
 import { monoTruncate } from "./mono"
 import type { RunSplashTheme } from "./theme"
 
@@ -176,12 +177,12 @@ function buildExit(input: SplashWriterInput, ctx: ScrollbackRenderContext): Scro
   const left = input.theme.left
   const right = input.theme.right
   const leftShadow = input.theme.leftShadow
-  const mark = input.mono ? ["[S]"] : logoMark.slice(1)
+  const mark = input.mono ? ["[O]"] : go.right.slice(1)
   const top = 1
   const body_left = (mark[0]?.length ?? 0) + 2
   const session = "Session  "
   const label = "Continue "
-  const command = `shiftcode mini -s ${meta.session_id}`
+  const command = `${Product.name} mini -s ${meta.session_id}`
   const wide = body_left + stringWidth(label + command) <= width
   const commandHeight = wide ? 1 : Math.ceil(stringWidth(command) / width)
 
@@ -285,9 +286,9 @@ export function entrySplashLayout(input: { width: number; version: string; detai
     .map((_, index) => ellipsis + slash + segments.slice(index + 1).join(slash))
     .reverse()
     .filter((path) => stringWidth(path) < stringWidth(detail))
-  let layout = { label: Locale.takeWidth("sc mini", input.width), version: "", path: "", metadata: "" }
+  let layout = { label: Locale.takeWidth("oc mini", input.width), version: "", path: "", metadata: "" }
   const stages = [
-    { label: `${input.mono ? "[S]" : "▪"} sc mini` },
+    { label: `${input.mono ? "[O]" : "▪"} oc mini` },
     ...(leaf ? [{ path: leaf }] : []),
     ...(input.version ? [{ version: input.version }] : []),
     ...paths.concat(detail ? [detail] : []).map((path) => ({ path })),

@@ -3,6 +3,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Location } from "@opencode/core/location"
@@ -20,9 +21,10 @@ const global = Global.make({ data: "/data", config: "/config", tmp: "/tmp/openco
 const globalLayer = Layer.succeed(Global.Service, Global.Service.of(global))
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, Location.node]), [
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, Location.node, Flag.node]), [
     Global.node.replace(globalLayer),
     Location.node.replace(locationLayer),
+    Flag.node.replace(Flag.testLayer()),
   ]) as unknown as Layer.Layer<unknown, never>,
 )
 
@@ -177,20 +179,7 @@ describe("Agent", () => {
       expect(compaction?.system).toBeUndefined()
       expect(compaction?.model).toBeUndefined()
       expect(compaction?.request).toEqual(Agent.Info.default(Agent.ID.make("compaction")).request)
-      // The build agent adds only the question allow on top of what compaction has, shiftcode's lean denies included.
       expect(compaction?.permissions).toEqual(permissions.filter((rule) => rule.action !== "question"))
-      for (const item of agents.filter((item) => item.id !== "title" && item.id !== "summary")) {
-        for (const action of AgentPlugin.SHIFTCODE_LEAN_DENY)
-          expect(Permission.evaluate(action, "*", item.permissions).effect).toBe("deny")
-        // Subagents stay available outside release builds wherever the agent allowed them.
-        if (item.mode === "primary") expect(Permission.evaluate("subagent", "*", item.permissions).effect).toBe("allow")
-      }
-      // Claude Code runs use the user's Claude plan, so every agent that can reach the tool asks first.
-      expect(Permission.evaluate("claude_code", "/project", permissions).effect).toBe("ask")
-      const general = yield* agent.get(Agent.ID.make("general"))
-      expect(Permission.evaluate("claude_code", "/project", general?.permissions ?? []).effect).toBe("ask")
-      const readOnly = yield* agent.get(Agent.ID.make("explore"))
-      expect(Permission.evaluate("claude_code", "/project", readOnly?.permissions ?? []).effect).toBe("deny")
       expect(
         Permission.evaluate("external_directory", path.join(global.data, "shell", "*", "*"), permissions).effect,
       ).toBe("allow")
@@ -214,7 +203,7 @@ describe("Agent", () => {
     }),
   )
 
-  it.effect("denies the subagent tool for built-in subagents", () =>
+  it.effect("lets general start subagents but not explore", () =>
     Effect.gen(function* () {
       const agent = yield* Agent.Service
       yield* AgentPlugin.Plugin.effect(
@@ -223,15 +212,13 @@ describe("Agent", () => {
         }),
       )
 
-      yield* Effect.forEach(["general", "explore"], (id) =>
-        Effect.gen(function* () {
-          const info = yield* agent.get(Agent.ID.make(id))
-          if (!info) throw new Error(`expected built-in agent: ${id}`)
-          expect(info.mode).toBe("subagent")
-          expect(info.permissions).toContainEqual({ action: "subagent", resource: "*", effect: "deny" })
-          expect(Permission.evaluate("subagent", "*", info.permissions).effect).toBe("deny")
-        }),
-      )
+      const general = yield* agent.get(Agent.ID.make("general"))
+      const explore = yield* agent.get(Agent.ID.make("explore"))
+      expect(general?.mode).toBe("subagent")
+      expect(explore?.mode).toBe("subagent")
+      expect(Permission.evaluate("subagent", "*", general?.permissions ?? []).effect).not.toBe("deny")
+      expect(Permission.evaluate("question", "*", general?.permissions ?? []).effect).toBe("deny")
+      expect(Permission.evaluate("subagent", "*", explore?.permissions ?? []).effect).toBe("deny")
     }),
   )
 })

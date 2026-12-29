@@ -2,7 +2,7 @@ export * as ConfigNormalize from "./normalize.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "@opencode/util/record"
-import { Option, Schema } from "effect"
+import { Option, Result, Schema, SchemaIssue } from "effect"
 import { Info } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCommand } from "@opencode/schema/config/command"
@@ -11,6 +11,7 @@ import { ConfigFormatter } from "@opencode/schema/config/formatter"
 import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
@@ -53,6 +54,7 @@ const unsupportedExperimental = [
 const unsupportedProvider = ["id", "whitelist", "blacklist"] as const
 const unsupportedModel = ["release_date", "attachment", "reasoning", "temperature", "experimental"] as const
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
+const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -188,6 +190,9 @@ export function normalize(input: unknown): Result {
     diagnostics,
   )
 
+  const identities = decodeMap(input.identities, ConfigIdentity.Info, ["identities"], diagnostics, decodeEncoded)
+  if (Object.keys(identities).length || isRecord(input.identities)) encoded.identities = identities
+
   const toolRules = migrateTools(input.tools, diagnostics)
   const permissionRules = migratePermissions(input.permission, diagnostics)
   const nativePermissions = decodeList(
@@ -213,8 +218,8 @@ export function normalize(input: unknown): Result {
   normalizePolicies(input, encoded, diagnostics)
   normalizeExperimental(input, encoded, diagnostics)
   normalizeWatcher(input, encoded, diagnostics)
-  normalizeFormatter(input, encoded, diagnostics)
-  normalizeLsp(input, encoded, diagnostics)
+  normalizeSelection("formatter", input, encoded, diagnostics)
+  normalizeSelection("lsp", input, encoded, diagnostics)
 
   const model = own(input, "model")
     ? decodeValue(ConfigModel.Selection, input.model, ["model"], diagnostics)
@@ -532,31 +537,27 @@ function normalizeWatcher(input: Record<string, unknown>, encoded: Record<string
   encoded.watcher = ignore.length || Array.isArray(input.watcher.ignore) ? { ignore } : {}
 }
 
-function normalizeFormatter(
+const selectionKeys = {
+  formatter: { info: ConfigFormatter.Info, entry: ConfigFormatter.Entry },
+  lsp: { info: ConfigLSP.Info, entry: ConfigLSP.Entry },
+} as const
+
+/** A selection map may switch its domain off with a boolean, otherwise it replaces entries by name. */
+function normalizeSelection(
+  key: keyof typeof selectionKeys,
   input: Record<string, unknown>,
   encoded: Record<string, unknown>,
   diagnostics: Diagnostic[],
 ) {
-  if (!own(input, "formatter")) return
-  if (typeof input.formatter === "boolean") {
-    const value = decodeEncoded(ConfigFormatter.Info, input.formatter, ["formatter"], diagnostics)
-    if (value !== undefined) encoded.formatter = value
+  if (!own(input, key)) return
+  const value = input[key]
+  if (typeof value === "boolean") {
+    const decoded = decodeEncoded(selectionKeys[key].info, value, [key], diagnostics)
+    if (decoded !== undefined) encoded[key] = decoded
     return
   }
-  const entries = decodeMap(input.formatter, ConfigFormatter.Entry, ["formatter"], diagnostics, decodeEncoded)
-  if (isRecord(input.formatter) && (!Object.keys(input.formatter).length || Object.keys(entries).length))
-    encoded.formatter = entries
-}
-
-function normalizeLsp(input: Record<string, unknown>, encoded: Record<string, unknown>, diagnostics: Diagnostic[]) {
-  if (!own(input, "lsp")) return
-  if (typeof input.lsp === "boolean") {
-    const value = decodeEncoded(ConfigLSP.Info, input.lsp, ["lsp"], diagnostics)
-    if (value !== undefined) encoded.lsp = value
-    return
-  }
-  const entries = decodeMap(input.lsp, ConfigLSP.Entry, ["lsp"], diagnostics, decodeEncoded)
-  if (isRecord(input.lsp) && (!Object.keys(input.lsp).length || Object.keys(entries).length)) encoded.lsp = entries
+  const entries = decodeMap(value, selectionKeys[key].entry, [key], diagnostics, decodeEncoded)
+  if (isRecord(value) && (!Object.keys(value).length || Object.keys(entries).length)) encoded[key] = entries
 }
 
 function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
@@ -757,15 +758,26 @@ function decodeList<S extends Schema.Codec<unknown, unknown, never>, A>(
   })
 }
 
+function decodeOption<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
+  return Schema.decodeUnknownOption(schema, options)(value)
+}
+
+/** Decode and re-encode so downstream config sees the canonical shape. */
+function roundTrip<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
+  return decodeOption(schema, value).pipe(
+    Option.flatMap((decoded) => Schema.encodeUnknownOption(schema, options)(decoded)),
+  )
+}
+
 function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
   schema: S,
   value: unknown,
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = Schema.decodeUnknownOption(schema, options)(value)
-  if (Option.isSome(decoded)) return decoded.value
-  invalid(path, diagnostics)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isSuccess(decoded)) return decoded.success
+  invalid(path, diagnostics, decoded.failure)
   return undefined
 }
 
@@ -775,26 +787,19 @@ function decodeEncoded<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = Schema.decodeUnknownOption(schema, options)(value)
-  if (Option.isNone(decoded)) {
-    invalid(path, diagnostics)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isFailure(decoded)) {
+    invalid(path, diagnostics, decoded.failure)
     return undefined
   }
-  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.value)
+  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.success)
   if (Option.isSome(encoded)) return plain(encoded.value)
   invalid(path, diagnostics)
   return undefined
 }
 
 function canonical<S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) {
-  return plain(
-    Option.getOrThrow(
-      Schema.decodeUnknownOption(
-        schema,
-        options,
-      )(plain(value)).pipe(Option.flatMap((decoded) => Schema.encodeUnknownOption(schema, options)(decoded))),
-    ),
-  )
+  return plain(Option.getOrThrow(roundTrip(schema, plain(value))))
 }
 
 function plain(value: unknown): unknown {
@@ -862,8 +867,23 @@ function unsupportedIfPresent(value: Record<string, unknown>, key: string, path:
   diagnostics.push({ kind: "unsupported", path, message: "omitted unsupported legacy setting" })
 }
 
-function invalid(path: string[], diagnostics: Diagnostic[]) {
-  diagnostics.push({ kind: "invalid", path, message: "skipped malformed recognized value" })
+// Name the fields that failed inside a skipped value, so a single bad nested field doesn't hide why the whole entry
+// vanished. Only keys are reported, never values, which may hold secrets.
+function invalid(path: string[], diagnostics: Diagnostic[], error?: Schema.SchemaError) {
+  const fields = new Set(
+    (error ? formatIssue(error.issue).issues : []).flatMap((issue) =>
+      issue.path?.length
+        ? [issue.path.map((segment) => String(typeof segment === "object" ? segment.key : segment)).join(".")]
+        : [],
+    ),
+  )
+  diagnostics.push({
+    kind: "invalid",
+    path,
+    message: fields.size
+      ? `skipped malformed recognized value (invalid ${fields.size === 1 ? "field" : "fields"} ${[...fields].join(", ")})`
+      : "skipped malformed recognized value",
+  })
 }
 
 function conflict(path: string[], diagnostics: Diagnostic[]) {

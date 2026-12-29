@@ -3,13 +3,23 @@ export * as QuestionTool from "./question.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { CodeModeTool } from "../../codemode/tool.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { Question } from "@opencode/schema/question"
 
 export const name = "question"
 
-export const description = `Ask the user to choose between options when a decision is theirs. A free-text answer is always offered. Put a recommended option first with "(Recommended)" in its label.`
+export const description = `Use this tool when you need to ask the user questions during execution. This allows you to:
+1. Gather user preferences or requirements
+2. Clarify ambiguous instructions
+3. Get decisions on implementation choices as you work
+4. Offer choices to the user about what direction to take.
+
+Usage notes:
+- A "Type your own answer" option is added automatically; don't include a separate option for free form answers
+- Set \`multiple: true\` to allow selecting more than one option
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label`
 
 export const Input = Schema.Struct({
   questions: Schema.Array(Question.Prompt).check(Schema.isNonEmpty()).annotate({ description: "Questions to ask" }),
@@ -59,14 +69,15 @@ export const Plugin = {
               })
               .pipe(
                 Effect.mapError((error) => new ToolFailure({ message: "Permission denied: question", error })),
-                Effect.andThen(
+                Effect.andThen(CodeModeTool.Parent),
+                Effect.andThen((parent) =>
                   forms
                     .ask({
                       sessionID: context.sessionID,
                       title: "Questions",
                       metadata: {
                         kind: "question",
-                        tool: { messageID: context.messageID, id: context.id },
+                        tool: { messageID: context.messageID, id: parent ?? context.id },
                       },
                       fields: [
                         toField(input.questions[0], 0),

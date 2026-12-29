@@ -1,15 +1,16 @@
+import { Product } from "@opencode/util/product"
 import path from "node:path"
 import { stat } from "node:fs/promises"
 
 export function configDirectories(config: string, cwd: string) {
-  return [...new Set([config, ...ancestors(cwd).map((directory) => path.join(directory, ".shiftcode"))])]
+  return [...new Set([config, ...ancestors(cwd).map((directory) => path.join(directory, `.${Product.config}`))])]
 }
 
 export function projectConfigDirectories(project: string, cwd: string) {
   const directories = ancestors(cwd)
   return directories
     .slice(directories.indexOf(path.resolve(project)))
-    .map((directory) => path.join(directory, ".shiftcode"))
+    .map((directory) => path.join(directory, `.${Product.config}`))
 }
 
 export async function localProjectDirectory(cwd: string) {

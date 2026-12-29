@@ -1,6 +1,8 @@
+import { Product } from "@opencode/util/product"
 import { existsSync } from "fs"
 import path from "path"
-import { render, useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { render, useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "./util/terminal-dimensions"
 import "./component/spinner-renderable"
 import { Effect, Latch } from "effect"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
@@ -34,6 +36,7 @@ import {
   onCleanup,
   batch,
   Show,
+  on,
 } from "solid-js"
 import {
   TuiLifecycleProvider,
@@ -63,7 +66,7 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
 import { LocationProvider, useLocation } from "./context/location"
 import { LocalProvider, useLocal } from "./context/local"
 import { PermissionProvider } from "./context/permission"
-import { DialogModel } from "./component/dialog-model"
+import { DialogModel, openAfterSignIn } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
@@ -90,8 +93,6 @@ import { PromptHistoryProvider } from "./prompt/history"
 import { FrecencyProvider } from "./prompt/frecency"
 import { PromptStashProvider } from "./prompt/stash"
 import { Toast, ToastProvider, useToast } from "./ui/toast"
-import * as Autostart from "./autostart"
-import * as Warmup from "./warmup"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
 import * as Model from "./util/model"
 import { ArgsProvider, useArgs, type Args } from "./context/args"
@@ -107,7 +108,6 @@ import { CommandPaletteDialog } from "./component/command-palette"
 import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/keymap"
 
 import { DialogVariant } from "./component/dialog-variant"
-import { DialogSpeed } from "./component/dialog-speed"
 import { destroyRenderer, setTerminalTitle } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { AttentionProvider } from "./context/attention"
@@ -115,10 +115,12 @@ import { StorageProvider, useStorage } from "./context/storage"
 import { SessionTerminalsProvider } from "./context/session-terminals"
 import { ClientMcp } from "./context/client-mcp"
 import { PanelProvider, usePanel } from "./context/panel"
+import { MediaHost, MediaProvider, useMedia } from "./context/media"
 import { SessionFrame } from "./component/session-frame"
 import { createTuiClipboard } from "./clipboard"
 
-const appGlobalBindingCommands = ["session.list", "session.new", "open.menu", "terminal.suspend"] as const
+// Stopped while the media viewer is open: it shows one session's media, over that session.
+const appGlobalBindingCommands = ["session.list", "session.new", "open.menu"] as const
 
 const sessionTabBindingCommands = [
   "session.tab.next",
@@ -165,8 +167,6 @@ const appBindingCommands = [
   "agent.cycle.reverse",
   "variant.cycle",
   "variant.list",
-  "speed.cycle",
-  "speed.list",
   "provider.connect",
   "opencode.settings",
   "opencode.status",
@@ -194,6 +194,7 @@ export type TuiInput = {
   app: TuiApp
   server: {
     endpoint: Endpoint
+    storageKey?: string
     local?: boolean
     service?: {
       reconnect: (signal: AbortSignal) => Promise<Endpoint>
@@ -213,6 +214,7 @@ export type TuiInput = {
       }
     | undefined
   >
+  reconnectDelay?: number
   log?: LogSink
 }
 
@@ -235,6 +237,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   )
   const directory = location.directory
   const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
+  const mediaDirectory = path.join(global.cache, "media")
   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
   const managed = input.server.service
   const service = managed
@@ -263,6 +266,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         autoFocus: false,
         openConsoleOnError: false,
         useMouse: config.mouse,
+        // Kitty frames pass through files in TMPDIR, which on a disk costs writes; the runtime directory is in memory.
+        environment: process.env.XDG_RUNTIME_DIR ? { TMPDIR: process.env.XDG_RUNTIME_DIR } : undefined,
         consoleOptions: {
           keyBindings: [{ name: "y", ctrl: true, action: "copy-selection" }],
         },
@@ -354,7 +359,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                           worktree: global.data + "/worktree",
                         }}
                       >
-                        <StorageProvider>
+                        <StorageProvider serverKey={input.server.storageKey}>
                           <TuiLifecycleProvider
                             value={{
                               add(finalizer) {
@@ -398,21 +403,13 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                     >
                                       <Keymap.Provider>
                                         <ToastProvider>
-                                          <RouteProvider
-                                            initialRoute={
-                                              input.args.continue
-                                                ? {
-                                                    type: "session",
-                                                    sessionID: "dummy",
-                                                  }
-                                                : undefined
-                                            }
-                                          >
+                                          <RouteProvider>
                                             <ClientProvider
                                               api={api}
                                               url={input.server.endpoint.url}
                                               headers={headers}
                                               service={service}
+                                              reconnectDelay={input.reconnectDelay}
                                             >
                                               <PermissionProvider>
                                                 <DataProvider directory={directory}>
@@ -437,12 +434,14 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                             updater={input.updater}
                                                                           >
                                                                             <PanelProvider>
-                                                                              <PluginProvider
-                                                                                packages={input.packages}
-                                                                                directories={pluginDirectories}
-                                                                              >
-                                                                                <App />
-                                                                              </PluginProvider>
+                                                                              <MediaProvider directory={mediaDirectory}>
+                                                                                <PluginProvider
+                                                                                  packages={input.packages}
+                                                                                  directories={pluginDirectories}
+                                                                                >
+                                                                                  <App />
+                                                                                </PluginProvider>
+                                                                              </MediaProvider>
                                                                             </PanelProvider>
                                                                           </UpdateNotificationProvider>
                                                                         </AttentionProvider>
@@ -506,6 +505,7 @@ function App() {
   const dialog = useDialog()
   const local = useLocal()
   const sessionTabs = useSessionTabs()
+  const media = useMedia()
   const panels = usePanel()
   const keymap = Keymap.use()
   const event = useEvent()
@@ -604,8 +604,7 @@ function App() {
     }
   })
 
-  const copyOnSelectEnabled = () =>
-    (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
+  const copyOnSelectEnabled = () => ["select", "both"].includes(Config.copyMode(config.data))
 
   // Selection copy/dismiss must precede both app bindings and the terminal pane's raw key forwarding.
   const offSelectionKeys = keymap.intercept(
@@ -630,11 +629,36 @@ function App() {
 
     renderer.clearSelection()
   }
+  const args = useArgs()
+  // Explicit --session (existing or new) takes precedence over --continue.
+  const shouldContinue = Boolean(args.continue && !args.sessionID && !args.newSessionID)
+  const startupText = args.sessionID || shouldContinue ? args.takePrompt() : undefined
+  const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
+  // Only --fork with --session, or --continue without an explicit --session, waits on the server before mounting.
+  const [resolving, setResolving] = createSignal(Boolean(args.sessionID ? args.fork : shouldContinue))
+  const finishStartup = (sessionID?: string) => {
+    batch(() => {
+      route.navigate(
+        sessionID
+          ? { type: "session", sessionID, prompt: startupPrompt }
+          : startupPrompt
+            ? { type: "home", prompt: startupPrompt }
+            : { type: "home" },
+      )
+      setResolving(false)
+    })
+  }
+  const failStartup = (error: unknown) => {
+    if (disposed) return
+    toast.error(error)
+    finishStartup()
+  }
   const terminalTitleEnabled = () => config.data.terminal?.title ?? true
   const pasteSummaryEnabled = () => config.data.prompt?.paste !== "full"
   const tabsVertical = () =>
     config.data.tabs.layout === "vertical" && sessionTabsFitVertically(dimensions().width, tabsResize.size())
-  const tabsAvailable = () => sessionTabs.enabled() && sessionTabs.tabs().length > 0 && route.data.type !== "plugin"
+  const tabsAvailable = () =>
+    !resolving() && sessionTabs.enabled() && sessionTabs.tabs().length > 0 && route.data.type !== "plugin"
   const fullscreenPanel = () =>
     route.data.type === "session" &&
     panels.current()?.sessionID === route.data.sessionID &&
@@ -654,22 +678,6 @@ function App() {
     renderer.useMouse = config.data.mouse
   })
 
-  // shiftcode: start the local model servers enabled under `autostart` once, when the interface opens.
-  let autostarted: Promise<readonly Autostart.Outcome[]> = Promise.resolve([])
-  onMount(() => {
-    autostarted = Autostart.start(config.data.autostart)
-    void autostarted.then((outcomes) => {
-      for (const outcome of outcomes) {
-        if (outcome.type === "started")
-          toast.show({ variant: "info", message: `Starting ${outcome.server.name} (log: ${outcome.log})` })
-        if (outcome.type === "missing")
-          toast.show({ variant: "warning", message: `${outcome.server.name} is not installed, so it was not started` })
-        if (outcome.type === "failed")
-          toast.show({ variant: "error", message: `Could not start ${outcome.server.name}: ${outcome.message}` })
-      }
-    })
-  })
-
   let active: { id: string; title?: string } | undefined
   // Update terminal window title based on current route and session
   createEffect(() => {
@@ -678,41 +686,39 @@ function App() {
     if (!terminalTitleEnabled()) return
 
     if (route.data.type === "home") {
-      setTerminalTitle(renderer, "shiftcode")
+      setTerminalTitle(renderer, Product.title)
       return
     }
 
     if (route.data.type === "session") {
       const title = session?.title
       if (!title || isFallbackTitle(title)) {
-        setTerminalTitle(renderer, "shiftcode")
+        setTerminalTitle(renderer, Product.title)
         return
       }
 
-      setTerminalTitle(renderer, `SC | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
+      setTerminalTitle(renderer, `${Product.short} | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
       return
     }
 
     if (route.data.type === "plugin") {
-      setTerminalTitle(renderer, `SC | ${route.data.name}`)
+      setTerminalTitle(renderer, `${Product.short} | ${route.data.name}`)
     }
   })
 
-  const args = useArgs()
-  const startupText = args.sessionID || args.continue ? args.takePrompt() : undefined
-  const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
   onMount(() => {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
       if (args.model) {
         const { providerID, modelID } = Model.parse(args.model)
-        if (!providerID || !modelID)
-          return toast.show({
+        if (!providerID || !modelID) {
+          toast.show({
             variant: "warning",
             message: `Invalid model format: ${args.model}`,
             duration: 3000,
           })
-        local.model.set({ providerID, modelID }, { recent: true })
+        }
+        if (providerID && modelID) local.model.set({ providerID, modelID }, { recent: true })
       }
       if (args.sessionID && !args.fork) {
         route.navigate({
@@ -726,7 +732,7 @@ function App() {
 
   let continued = false
   createEffect(() => {
-    if (continued || !args.continue) return
+    if (continued || !shouldContinue) return
     continued = true
     const location = data.location.default()
     void client.api.session
@@ -738,18 +744,25 @@ function App() {
         directory: location.directory,
       })
       .then((response) => {
+        if (disposed) return
         const match = response.data[0]?.id
-        if (!match) return
+        if (!match) {
+          finishStartup()
+          return
+        }
         if (!args.fork) {
-          route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
+          finishStartup(match)
           return
         }
         void client.api.session
           .fork({ sessionID: match })
-          .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
-          .catch(toast.error)
+          .then((result) => {
+            if (disposed) return
+            finishStartup(result.id)
+          })
+          .catch(failStartup)
       })
-      .catch(toast.error)
+      .catch(failStartup)
   })
 
   // Handle --session with --fork once.
@@ -759,33 +772,11 @@ function App() {
     forked = true
     void client.api.session
       .fork({ sessionID: args.sessionID })
-      .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
-      .catch(toast.error)
-  })
-
-  // shiftcode: once per start, when the interface opens on a new session, send that session's prompt prefix to a local
-  // model server while the user types. The server skips it for a remote model or while a session request runs.
-  let warmed = false
-  createEffect(() => {
-    if (warmed || !Warmup.enabled({ channel: app.channel, setting: config.data.warmup })) return
-    if (!plugins.ready() || client.connection.status() !== "connected") return
-    if (args.prompt || args.continue || args.sessionID || route.data.type !== "home") return
-    const agent = local.agent.current()
-    const selection = local.model.selection()
-    if (!agent || !selection) return
-    warmed = true
-    const input = {
-      location: location.ref ?? data.location.default(),
-      agent: agent.id,
-      model: { providerID: selection.providerID, id: selection.modelID, variant: selection.variant },
-    }
-    void autostarted
-      .then(Warmup.serversReady)
-      // A message sent in the meantime is already the first request; a warm-up now would only queue behind it.
-      .then((ready) =>
-        ready && route.data.type === "home" ? client.api.experimental.session.warmup(input) : undefined,
-      )
-      .catch(() => {})
+      .then((result) => {
+        if (disposed) return
+        finishStartup(result.id)
+      })
+      .catch(failStartup)
   })
 
   // Opens the release highlights once after an update, but only into an idle home screen during startup.
@@ -1070,28 +1061,6 @@ function App() {
           dialog.replace(() => <DialogVariant />)
         },
       },
-      // Only for a model that has other speeds, so nothing about speeds shows for the rest.
-      ...(local.model.speed.list().length > 0
-        ? [
-            {
-              name: "speed.cycle",
-              title: "Speed cycle",
-              category: "Agent",
-              run: () => {
-                local.model.speed.cycle()
-              },
-            },
-            {
-              name: "speed.list",
-              title: "Switch model speed",
-              category: "Agent",
-              slash: { name: "speed", aliases: ["fast"] },
-              run: () => {
-                dialog.replace(() => <DialogSpeed />)
-              },
-            },
-          ]
-        : []),
       {
         name: "agent.cycle.reverse",
         title: "Agent cycle reverse",
@@ -1108,9 +1077,7 @@ function App() {
         slash: { name: "connect", aliases: ["login", "auth"] },
         run: () => {
           dialog.replace(() => (
-            <DialogIntegration
-              onConnected={(integrationID) => dialog.replace(() => <DialogModel integrationID={integrationID} />)}
-            />
+            <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
           ))
         },
         category: "Integration",
@@ -1149,7 +1116,7 @@ function App() {
         ? [
             {
               name: "opencode.update",
-              title: "Update shiftcode",
+              title: "Update OpenCode",
               slash: { name: "update" },
               run: () => updater.open?.("manual"),
               category: "System",
@@ -1359,22 +1326,6 @@ function App() {
           dialog.clear()
         },
       },
-      ...(["lmstudio", "moeshift"] as const).map((key) => ({
-        name: `app.toggle.autostart.${key}`,
-        title: `${config.data.autostart?.[key] ? "Don't start" : "Start"} ${Autostart.servers[key].name} with shiftcode`,
-        category: "System",
-        palette: undefined,
-        run: () => {
-          const enabled = !config.data.autostart?.[key]
-          void config
-            .update((draft) => {
-              draft.autostart = { ...draft.autostart, [key]: enabled }
-            })
-            .then(() => (enabled ? Autostart.start({ [key]: true }) : []))
-            .catch(toast.error)
-          dialog.clear()
-        },
-      })),
       {
         name: "app.toggle.paste_summary",
         title: pasteSummaryEnabled() ? "Disable paste summary" : "Enable paste summary",
@@ -1412,20 +1363,35 @@ function App() {
 
   Keymap.createLayer(() => ({
     mode: "global",
+    bindings: ["terminal.suspend"],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => !media.viewer(),
     bindings: appGlobalBindingCommands,
   }))
 
   Keymap.createLayer(() => ({
     mode: "global",
-    enabled: sessionTabs.enabled,
+    enabled: () => sessionTabs.enabled() && !media.viewer(),
     bindings: sessionTabBindingCommands,
   }))
 
   Keymap.createLayer(() => ({
     mode: "global",
-    enabled: () => !sessionTabs.enabled(),
+    enabled: () => !sessionTabs.enabled() && !media.viewer(),
     bindings: pinnedSessionBindingCommands,
   }))
+
+  // A route change, however it comes, closes the viewer over the session it left.
+  createEffect(
+    on(
+      () => (route.data.type === "session" ? route.data.sessionID : route.data.type),
+      () => media.closeViewer(),
+      { defer: true },
+    ),
+  )
 
   Keymap.createLayer(() => ({
     enabled: () => {
@@ -1520,7 +1486,7 @@ function App() {
       onMouseUp={(event) => {
         const url = clickedLink(renderer, event)
         if (url) return void openUrl(url).catch(toast.error)
-        if (copyOnSelectEnabled()) Selection.copyOnSelectRelease(event, renderer, toast, clipboard)
+        Selection.copyOnSelectRelease(event, renderer, toast, clipboard, Config.copyMode(config.data))
       }}
     >
       <box
@@ -1536,7 +1502,7 @@ function App() {
           <SessionTabs orientation="vertical" width={tabsResize.size()} />
         </Show>
         <box flexGrow={1} minWidth={0} flexDirection="column">
-          <Show when={plugins.ready()}>
+          <Show when={plugins.ready() && !resolving()}>
             <box flexGrow={1} minHeight={0} flexDirection="column">
               <Show when={tabsVisible() && !tabsVertical()}>
                 <SessionTabs />
@@ -1575,11 +1541,15 @@ function App() {
         <DevToolsBar />
       </Show>
       <Show when={!startup.skipInitialLoading}>
-        <StartupLoading ready={plugins.ready} />
+        <StartupLoading
+          ready={() => plugins.ready() && !resolving()}
+          label={() => (plugins.ready() ? "Loading session…" : "Loading plugins…")}
+        />
       </Show>
       <Show when={showReconnecting()}>
         <Reconnecting managed={client.restart !== undefined} />
       </Show>
+      <MediaHost />
       <MigrationOverlay />
       <Toast />
     </box>

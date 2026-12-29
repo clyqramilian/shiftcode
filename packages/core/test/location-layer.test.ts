@@ -49,6 +49,7 @@ import { Database } from "../src/database/database"
 import { Bus } from "../src/bus"
 import { Reference } from "../src/reference"
 import { Tool } from "../src/tool"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
@@ -58,7 +59,7 @@ const it = testEffect(
 )
 const activityLocations = Layer.effect(
   LocationServiceMap.Service,
-  LocationServiceMap.make(
+  makeLocationServiceMap(
     (ref) =>
       // LocationActivity reads each location's config during its sweep.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
@@ -504,13 +505,13 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            "handoff",
             "patch",
             "question",
             "read",
             "shell",
             "skill",
             "subagent",
-            "webfetch",
             "websearch",
             "write",
           ])
@@ -524,13 +525,13 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            "handoff",
             "patch",
             "question",
             "read",
             "shell",
             "skill",
             "subagent",
-            "webfetch",
             "websearch",
             "write",
           ])
@@ -545,7 +546,7 @@ describe("LocationServiceMap", () => {
         Effect.gen(function* () {
           yield* Effect.promise(() =>
             fs.writeFile(
-              path.join(dir.path, "shiftcode.json"),
+              path.join(dir.path, "opencode.json"),
               JSON.stringify({ agents: { plan: { disabled: true } } }),
             ),
           )
@@ -571,7 +572,7 @@ describe("LocationServiceMap", () => {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           yield* Effect.promise(() =>
             fs.writeFile(
-              path.join(dir.path, "shiftcode.json"),
+              path.join(dir.path, "opencode.json"),
               JSON.stringify({
                 providers: {
                   unavailable: {

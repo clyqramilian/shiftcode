@@ -3,37 +3,13 @@ export * as AgentPlugin from "./agent.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
-import { App } from "../app.js"
-
-// Tools the built-in agents leave out: the skills list, which lists every discovered skill in the prompt, and
-// image and video generation. Config permissions are evaluated after these, so an `allow` rule for the same
-// action brings a tool back.
-export const SHIFTCODE_LEAN_DENY = ["skill", "generate_image", "generate_video"] as const
-
-/**
- * shiftcode: deny rules pushed on every built-in agent, so all of them send the same tool list and Code Mode
- * catalog. Tool definitions sit at the start of the prompt, and MoEShift reads the whole conversation again
- * whenever they change, as they would on every switch between Build and Plan if the agents differed.
- */
-export function leanDeny(app: App.Info) {
-  return [
-    ...SHIFTCODE_LEAN_DENY,
-    // Release builds also leave out subagents: on a single-slot server the child takes the slot from the parent,
-    // with a different system prompt and tool list, so it adds no parallelism and its description is the largest.
-    ...(App.shiftcodeDefaults(app) ? ["subagent"] : []),
-  ].map((action) => ({ action, resource: "*", effect: "deny" as const }))
-}
-
-// shiftcode: the Core agent's tools. `patch` replaces edit and write for the models that edit with it (GPT-5 and
-// later), so for every other model the request carries exactly the six file and shell tools.
-export const SHIFTCODE_CORE_TOOLS = ["read", "edit", "write", "patch", "shell", "grep", "glob"] as const
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
 
 Guidelines:
 - Your role is EXCLUSIVELY to search and analyze
 - Parallelize independent tool calls for searches and reads whenever possible
-- Adapt your search approach based on the thoroughness level specified by the caller
+- Read the relevant parts of files (search matches and targeted line ranges) rather than whole files
 - Return file paths as absolute paths in your final response
 - You MUST NOT create, modify, delete, move, or copy files, including temporary files and reports
 - Shell commands MUST be read-only. NEVER run commands that write files or change system state
@@ -76,7 +52,6 @@ Rules:
 export const Plugin = define({
   id: "opencode.agent",
   effect: Effect.fn(function* (ctx) {
-    const lean = leanDeny(ctx.app)
     yield* ctx.agent.transform((editor) => {
       editor.update(Agent.defaultID, (item) => {
         item.name = Agent.Name.make("Build")
@@ -90,16 +65,13 @@ export const Plugin = define({
         item.description =
           "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel."
         item.mode = "subagent"
-        item.permissions.push(
-          { action: "question", resource: "*", effect: "deny" },
-          { action: "subagent", resource: "*", effect: "deny" },
-        )
+        item.permissions.push({ action: "question", resource: "*", effect: "deny" })
       })
 
       editor.update(Agent.ID.make("explore"), (item) => {
         item.name = Agent.Name.make("Explore")
         item.description =
-          'Read-only agent for exploring a codebase: finding files, searching code and explaining how something works. Say how thorough to be: "quick", "medium" or "very thorough".'
+          "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it."
         item.system = PROMPT_EXPLORE
         item.mode = "subagent"
         item.permissions.push(
@@ -113,6 +85,7 @@ export const Plugin = define({
           { action: "read", resource: "*.env", effect: "ask" },
           { action: "read", resource: "*.env.*", effect: "ask" },
           { action: "read", resource: "*.env.example", effect: "allow" },
+          { action: "execute", resource: "*", effect: "allow" },
           { action: "subagent", resource: "*", effect: "deny" },
           { action: "external_directory", resource: "*", effect: "allow" },
         )
@@ -139,29 +112,6 @@ export const Plugin = define({
         item.system = PROMPT_SUMMARY
         item.permissions.push({ action: "*", resource: "*", effect: "deny" })
       })
-
-      // shiftcode: the smallest request, for release builds. Everything else is denied, Code Mode (`execute`)
-      // included, so the request carries no catalog either.
-      if (App.shiftcodeDefaults(ctx.app))
-        editor.update(Agent.ID.make("core"), (item) => {
-          item.name = Agent.Name.make("Core")
-          item.description =
-            "Only the file and shell tools, for the smallest request. Choose it when the session starts."
-          item.mode = "primary"
-          item.permissions.push(
-            { action: "*", resource: "*", effect: "deny" },
-            ...SHIFTCODE_CORE_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" as const })),
-            { action: "read", resource: "*.env", effect: "ask" },
-            { action: "read", resource: "*.env.*", effect: "ask" },
-            { action: "read", resource: "*.env.example", effect: "allow" },
-            // Build reaches outside the project the same way, through its default allow.
-            { action: "external_directory", resource: "*", effect: "allow" },
-          )
-        })
-
-      // shiftcode: last, so no built-in rule above re-allows them. Config rules come later still and win.
-      for (const id of ["build", "general", "explore", "compaction", "core"].map((id) => Agent.ID.make(id)))
-        if (editor.get(id)) editor.update(id, (item) => item.permissions.push(...lean))
     })
   }),
 })

@@ -1,8 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, Show } from "solid-js"
 import { contextUsage } from "../../util/session"
-import { Prefill } from "../../util/prefill"
-import { Locale } from "../../util/locale"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -14,15 +12,18 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
   const msg = createMemo(() => props.context.data.session.message.list(props.sessionID))
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
   const cost = createMemo(() => props.context.data.session.cost(props.sessionID))
-  // shiftcode: prefill time and cache hits over the session, from a local server's timings.
-  const prefill = createMemo(() => Prefill.sum(msg()))
+  const subagentCost = createMemo(() => {
+    const info = session()
+    if (!info || info.parentID) return 0
+    return Math.max(0, cost() - (info.cost ?? 0))
+  })
 
   const state = createMemo(() =>
     contextUsage(msg(), props.context.data.location.model.list(session()?.location), session()?.revert?.messageID),
   )
 
   return (
-    <Show when={state() || cost() > 0 || prefill()}>
+    <Show when={state() || cost() > 0}>
       <box>
         <text fg={theme.text.base}>
           <b>Context</b>
@@ -34,19 +35,19 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
               <Show when={value().percent !== undefined}>
                 <text fg={theme.text.muted}>{value().percent}% used</text>
               </Show>
+              <Show when={value().cacheHitPercent !== undefined}>
+                <text fg={theme.text.muted}>
+                  {value().coldStart ? "cold start · 0% cached" : `${value().cacheHitPercent}% cached`}
+                </text>
+              </Show>
             </>
           )}
         </Show>
         <Show when={cost() > 0}>
           <text fg={theme.text.muted}>{money.format(cost())} spent</text>
-        </Show>
-        <Show when={prefill()}>
-          {(value) => (
-            <>
-              <text fg={theme.text.muted}>{Prefill.format(value(), true)}</text>
-              <text fg={theme.text.muted}>{Locale.number(value().promptTokens)} tokens processed</text>
-            </>
-          )}
+          <Show when={subagentCost() > 0}>
+            <text fg={theme.text.muted}>{money.format(subagentCost())} subagents</text>
+          </Show>
         </Show>
       </box>
     </Show>

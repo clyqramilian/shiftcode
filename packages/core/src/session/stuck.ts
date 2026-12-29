@@ -1,7 +1,7 @@
 export * as SessionStuck from "./stuck.js"
 
-// shiftcode: notice a model going in circles. On a local model prompt processing is the bottleneck, so a loop of the
-// same failing test or the same missed edit costs minutes per round. Detection is a pure function of the current
+// shiftcode: notice a model going in circles. A loop of the same failing test or the same missed edit
+// costs a local model minutes per round. Detection is a pure function of the current
 // turn's history, so it survives restarts: each note it leaves (a synthetic message whose metadata `source` is
 // "stuck") marks where the next count starts.
 
@@ -31,14 +31,14 @@ export interface Signal {
   readonly summary: string
 }
 
-/** A first signal nudges the model. One after a nudge, at half the thresholds, escalates to the user. */
+/** A first signal nudges the model. One after a nudge, at half the thresholds, tells it to stop and report. */
 export interface Verdict {
-  readonly level: "nudge" | "escalate"
+  readonly level: Mark
   readonly signal: Signal
 }
 
-/** What happened at a note: the model was nudged, or the user answered the escalation (or a subagent was told to stop). */
-export type Mark = "nudge" | "handoff" | "steer" | "continue" | "stop"
+/** What a note told the model. */
+export type Mark = "nudge" | "stop"
 
 export const SOURCE = "stuck"
 
@@ -59,7 +59,7 @@ export function detect(messages: ReadonlyArray<SessionMessage.Info>, thresholds:
     repeat(steps, limits.repeat) ??
     idle(steps, limits.idle_steps)
   if (!signal) return undefined
-  return { level: nudged ? "escalate" : "nudge", signal } satisfies Verdict
+  return { level: nudged ? "stop" : "nudge", signal } satisfies Verdict
 }
 
 /** The model-facing note for a first signal. */
@@ -73,38 +73,9 @@ export function nudge(signal: Signal) {
   return `You've run tools for ${signal.count} steps without changing any file, and some keep failing. Stop and state what you have learned and the concrete change you will make next, or ask the user.`
 }
 
-/**
- * A self-contained task description for Claude Code, which starts without this session's context: the goal, where
- * the model got stuck, what it tried, the latest failing output, and the files involved.
- */
-export function brief(messages: ReadonlyArray<SessionMessage.Info>, signal: Signal) {
-  const users = messages.filter((message): message is SessionMessage.User => message.type === "user")
-  const goal = [users.at(0), users.at(-1)]
-    .filter(
-      (message, index, all): message is SessionMessage.User => message !== undefined && all.indexOf(message) === index,
-    )
-    .map((message) => clip(message.text.trim(), 1500))
-  const calls = currentTurn(messages)
-    .filter((message): message is SessionMessage.Assistant => message.type === "assistant")
-    .flatMap(callsOf)
-  const failure = calls.findLast((call) => call.failed)
-  const files = [...new Set(calls.flatMap((call) => call.paths))].slice(-15)
-  return [
-    "A local coding model working in this directory got stuck on the task below. Please take it over.",
-    "",
-    "## Goal",
-    goal.length ? goal.join("\n\n") : "(The original request is no longer in the conversation.)",
-    "",
-    "## Where it got stuck",
-    signal.summary,
-    "",
-    "## What it tried, most recent last",
-    ...calls.slice(-10).map((call) => `- ${call.line}`),
-    ...(failure ? ["", "## Latest failing output", "```", tail(failure.text, 40, 3000), "```"] : []),
-    ...(files.length ? ["", "## Files involved", ...files.map((file) => `- ${file}`)] : []),
-    "",
-    "Find the root cause, fix it, rerun the check that was failing, and report what you changed.",
-  ].join("\n")
+/** The note for a signal that comes back after the nudge. */
+export function stop(signal: Signal) {
+  return `You are still stuck (${signal.summary}). Stop now: without calling more tools, reply with a short report of the goal, what you tried and the current error, and ask the user how to proceed.`
 }
 
 // Built from a string because the escape character is a control character, which lint rejects in a regex literal.
@@ -151,9 +122,7 @@ function currentTurn(messages: ReadonlyArray<SessionMessage.Info>) {
 function markOf(message: SessionMessage.Info): Mark | undefined {
   if (message.type !== "synthetic" || message.metadata?.source !== SOURCE) return undefined
   const mark = message.metadata.stuck
-  return mark === "nudge" || mark === "handoff" || mark === "steer" || mark === "continue" || mark === "stop"
-    ? mark
-    : undefined
+  return mark === "nudge" || mark === "stop" ? mark : undefined
 }
 
 function halve(thresholds: Thresholds): Thresholds {
@@ -309,8 +278,3 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 const firstLine = (text: string) => text.trim().split("\n")[0] ?? ""
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
-
-function tail(text: string, lines: number, chars: number) {
-  const kept = text.trimEnd().split("\n").slice(-lines).join("\n")
-  return kept.length <= chars ? kept : `…${kept.slice(-(chars - 1))}`
-}

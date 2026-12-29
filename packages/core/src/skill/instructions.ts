@@ -1,5 +1,6 @@
 export * as SkillInstructions from "./instructions.js"
 
+import { Product } from "@opencode/util/product"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { PermissionPolicy } from "../permission/policy.js"
@@ -12,6 +13,11 @@ const Summary = Schema.Struct({
   description: Schema.String,
 })
 type Summary = typeof Summary.Type
+
+// shiftcode: enough of a description to choose a skill by; loading the skill gives the rest.
+const SUMMARY_LENGTH = 160
+const summary = (description: string) =>
+  !Product.shiftcode || description.length <= SUMMARY_LENGTH ? description : `${description.slice(0, SUMMARY_LENGTH)}…`
 
 const entries = (skills: ReadonlyArray<Summary>) =>
   skills.flatMap((skill) => [
@@ -63,7 +69,7 @@ const layer = Layer.effect(
           .flatMap((skill) =>
             skill.description === undefined || skill.autoinvoke === false
               ? []
-              : [{ id: skill.id, name: skill.name, description: skill.description }],
+              : [{ id: skill.id, name: skill.name, description: summary(skill.description) }],
           )
           .toSorted((a, b) => a.id.localeCompare(b.id))
         return Instructions.make<ReadonlyArray<Summary>>({

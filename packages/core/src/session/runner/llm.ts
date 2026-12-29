@@ -1,42 +1,40 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
-import type { Document } from "@opencode/schema/config"
-import { Config } from "../../config.js"
-import { Form } from "../../form.js"
-import { ClaudeCodeTool } from "../../tool/plugin/claude-code.js"
-import { SessionStuck } from "../stuck.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
-import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
-import { Environments } from "../../environment/environments.js"
+import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
-import { EditConstraint } from "../edit-constraint.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
-import { SessionModelTransport } from "../model-transport.js"
 import { SessionModelRequest } from "../model-request.js"
+import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { MediaLimit } from "../media-limit.js"
+import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { llmClient } from "../../effect/app-node-platform.js"
+import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
@@ -44,18 +42,24 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { SessionSide } from "../side.js"
+
+const MAX_MEDIA_RECOVERIES = 4
+
+const MAX_STEPS_PROMPT =
+  "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
-// shiftcode: notes for a model the user answered about after it looked stuck (see checkStuck).
-const STUCK_HANDOFF = (brief: string) =>
-  `The user chose to hand this task off to Claude Code. Call the claude_code tool now with action "run" and exactly the prompt below, then report its answer.\n\n${brief}`
-const STUCK_CONTINUE = "The user let you continue. Change your approach instead of repeating what failed."
-const STUCK_STEER = (summary: string) =>
-  `The user stopped this turn because you looked stuck (${summary}). Wait for their direction.`
-const STUCK_STOP = (summary: string) =>
-  `You are still stuck (${summary}). Stop now: without calling more tools, reply with a short report of the goal, what you tried and the current error.`
+const CONTINUE_AFTER_EMPTY_RESPONSE =
+  "Your previous response had no visible output. Continue and produce a visible response."
+
+const CONTINUE_AFTER_RELOAD =
+  "The location reloaded while you were working. The user did not stop the turn or reject the tool use. Continue from where you left off without repeating completed work."
+
+const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
+  message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 
@@ -76,13 +80,22 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
-    const editFiles = yield* EditConstraint.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
-    const config = yield* Config.Service
-    const forms = yield* Form.Service
+    const handoff = yield* ServerHandoff.Service
+    const repl = yield* CodeModeRepl.Service
+    const mediaLimits = yield* MediaLimit.Service
+    const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
+
+    // Completes an assistant whose step never published a terminal, so its row cannot stay open.
+    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
+      bus.publish(SessionEvent.Step.Failed, {
+        sessionID,
+        assistantMessageID,
+        error: { type: "aborted", message: "Step interrupted" },
+      })
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
@@ -93,6 +106,8 @@ const layer = Layer.effect(
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
       let entering = true
+      // A control can take over a boundary after its step hook ran; the rerun isn't the first step again.
+      let hooked = false
       if (at._tag === "Fresh" && !at.forced) {
         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
@@ -157,8 +172,8 @@ const layer = Layer.effect(
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
-                    return yield* compaction.compact({
+                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+                    const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
                       context: {
@@ -170,6 +185,8 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
+                    if (result.status === "completed") mediaLimits.clearSession(sessionID)
+                    return result
                   }).pipe(
                     Effect.catch((error) =>
                       bus.publish(SessionEvent.Compaction.Failed, {
@@ -212,6 +229,12 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
+                  // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
+                  yield* recordStep(
+                    sessionID,
+                    !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                  )
+                  hooked = true
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
@@ -219,12 +242,14 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
+                  // Resolves the primary model first, so an unavailable model fails before any title request.
+                  const loaded = yield* loadContext(selected)
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: loaded }
                 }),
               )
               if (ready) return ready
@@ -236,11 +261,26 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption)
+        hooked = false
+        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
       }
+    })
+
+    // Hook output is context, not input: written straight to history, so it never wakes the session or counts as a prompt.
+    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
+      const event = yield* hooks.trigger("session", "experimental.step", { sessionID, first, messages: [] })
+      yield* Effect.forEach(event.messages, (item) =>
+        bus.publish(SessionEvent.Synthetic, {
+          sessionID,
+          text: item.text,
+          description: item.description,
+          metadata: item.metadata,
+        }),
+      )
+      return event.messages.length > 0
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
@@ -252,76 +292,121 @@ const layer = Layer.effect(
       return selected
     })
 
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+      const loaded = yield* context.load(selected)
+      if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+        if (yield* repl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: selected.session.id,
+            text: CodeModeRepl.EMPTY_NOTICE,
+            description: "Code Mode REPL reset",
+            metadata: { notice: CodeModeRepl.NOTICE_KIND },
+          })
+          return yield* context.load(selected)
+        }
+      }
+      return loaded
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
       step: number,
       interruption: DrainInput["interruption"],
+      stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
+      let mediaRecoveries = MAX_MEDIA_RECOVERIES
+      let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
+      let compactedSinceStep = false
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
+        const checked =
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
-        const estimate = SessionCompaction.estimatePrompt(loaded)
-        const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+        const checkedEstimate = SessionCompaction.estimatePrompt(checked)
+        const compacted = yield* compaction.compact({ reason: "auto", context: checked, estimate: checkedEstimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
+          compactedSinceStep = true
           continue
         }
+        // Only once the check has passed, so what the hook records can't start another compaction.
+        const loaded =
+          compactedSinceStep && (yield* recordStep(sessionID, false))
+            ? yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load))
+            : checked
+        compactedSinceStep = false
+        const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
-        // shiftcode: a note about a loop joins the history first, so the step's request ends with it.
-        const stuck = yield* checkStuck(loaded)
-        if (stuck === "reload") continue
-        if (stuck !== "run") return stuck.continues
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
-        const activeCwd = yield* cwd.current(sessionID)
-        // shiftcode: read again for every step and retry, so they match the disk the edit tool compares against.
-        const edit = yield* editFiles(
-          loaded.model.ref,
-          SessionModelRequest.baseTranscript({
-            agent: loaded.agent.info,
-            model: loaded.model,
-            tools: loaded.tools,
-            initial: loaded.initial,
-            messages: loaded.messages,
-          }).messages,
-        ).pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
-        // shiftcode: built where the warm-up of an existing Session builds it, so the warm-up's prefix matches.
-        const prepared = yield* SessionContext.primaryRequest(context.request, loaded, {
-          estimate,
-          stepLimitReached,
-          webSocket: "session",
-          editFiles: edit,
-        }).pipe(
-          // The hook event holds every message from before images are bounded, screenshots included, and is a separate
-          // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
-          // so they keep only what they use.
-          Effect.map((prepared) => ({
-            request: prepared.request,
-            options: prepared.options,
-            retry: prepared.retry,
-            executeTool: prepared.executeTool,
-            fromModel: prepared.fromModel,
-          })),
-        )
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
+        const transcript = SessionModelRequest.baseTranscript({
+          agent: loaded.agent.info,
+          model: loaded.model,
+          tools: loaded.tools,
+          initial: loaded.initial,
+          messages: loaded.messages,
+          attachmentPaths: loaded.attachmentPaths,
+          ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
+        })
+        const prepared = yield* context.request
+          .primary({
+            session: loaded.session,
+            agent: loaded.agent.id,
+            model: loaded.model,
+            tools: loaded.tools,
+            added: loaded.added,
+            system: transcript.system,
+            messages: stepLimitReached
+              ? [
+                  ...transcript.messages,
+                  Message.assistant(
+                    endsTurnTool === undefined
+                      ? MAX_STEPS_PROMPT
+                      : `This is your last step: only ${endsTurnTool} will run. Call ${endsTurnTool} now with your result.`,
+                  ),
+                ]
+              : transcript.messages,
+            messageSeqs: loaded.messageSeqs,
+            webSocket: "session",
+            inputTokens: estimate,
+          })
+          .pipe(
+            // The hook event holds every message from before images are bounded, screenshots included, and is a separate
+            // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
+            // so they keep only what they use.
+            Effect.map((prepared) => ({
+              request: prepared.request,
+              options: prepared.options,
+              context: prepared.context,
+              retry: prepared.retry,
+              executeTool: prepared.executeTool,
+            })),
+          )
+        const activeCwd = yield* cwd.current(sessionID)
         const outcome = yield* steps
           .attempt({
             isLocationClosed: lifecycle.isClosed,
             interruption,
-            handoffPrepared: pty.handoffPrepared,
+            stopReason,
+            // Flag off sees exactly the daemon ticket, as on dev.
+            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -332,6 +417,7 @@ const layer = Layer.effect(
               executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+            ...(stepLimitReached ? { lastStep: true } : {}),
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({
@@ -350,6 +436,23 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
+            recoverMedia: (failure, request) =>
+              Effect.sync(() => {
+                if (mediaRecoveries <= 0) return false
+                const media = SessionModelRequest.measureMedia(request.messages)
+                if (failure.reason._tag === "MediaLimit") {
+                  const detail = [failure.message, failure.reason.body]
+                    .filter((v): v is string => Boolean(v))
+                    .join("\n")
+                  return mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)
+                }
+                return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)
+              }),
+            recoverSignature: Effect.sync(() => {
+              if (!recoverSignature) return false
+              signatures.reject(loaded.model)
+              return true
+            }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
@@ -362,13 +465,30 @@ const layer = Layer.effect(
               )
             return outcome.needsContinuation
           }),
+          Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: CONTINUE_AFTER_RELOAD,
+              description: "Continuing after reload",
+              metadata: { notice: "reload" },
+            })
+            return true
+          }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
-            yield* retry.wait({
-              decision: outcome.decision,
-              error: outcome.error,
-              assistantMessageID,
-            })
+            yield* retry
+              .wait({
+                decision: outcome.decision,
+                error: outcome.error,
+                assistantMessageID,
+              })
+              .pipe(
+                Effect.onInterrupt(() =>
+                  outcome.freshAssistant || interruption?.() === "shutdown"
+                    ? Effect.void
+                    : settleAssistant(sessionID, assistantMessageID),
+                ),
+              )
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
@@ -402,9 +522,40 @@ const layer = Layer.effect(
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
           }),
+          EmptyResponse: Effect.fn("SessionRunner.continueEmptyResponse")(function* () {
+            // The current response is included. User input or any step with visible output breaks the streak.
+            const recent = (yield* store.context(sessionID))
+              .filter((message) => message.type === "user" || message.type === "assistant")
+              .slice(-3)
+            const exhausted =
+              recent.length === 3 &&
+              recent.every(
+                (message) =>
+                  message.type === "assistant" &&
+                  (message.finish === "stop" || message.finish === "tool-calls") &&
+                  !hasVisibleAssistantOutput(message),
+              )
+            if (exhausted)
+              return yield* new StepFailedError({
+                error: {
+                  type: "empty-response",
+                  message: "Response remained empty after two continuations",
+                },
+              })
+            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
+            assistantMessageID = SessionMessage.ID.create()
+          }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
+            mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
+            compactedSinceStep = true
+          }),
+          TrimMedia: Effect.fnUntraced(function* () {
+            mediaRecoveries--
+          }),
+          RequireSignature: Effect.fnUntraced(function* () {
+            recoverSignature = false
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
@@ -412,95 +563,6 @@ const layer = Layer.effect(
         })
         if (completed !== undefined) return completed
       }
-    })
-
-    /**
-     * shiftcode: notices a model going in circles before its next step. The first time it appends a short note for the
-     * model; if the loop goes on, it asks the user whether to hand off to Claude Code, stop, or keep going. Notes are
-     * synthetic messages at the end of the history, so the cached prompt prefix stays intact. A handoff only asks the
-     * model to call claude_code, which still asks for the user's approval before it runs.
-     */
-    const checkStuck = Effect.fn("SessionRunner.checkStuck")(function* (loaded: SessionContext.Loaded) {
-      const settings = (yield* config.entries()).findLast(
-        (entry): entry is Document => entry.type === "document" && entry.info.experimental?.stuck !== undefined,
-      )?.info.experimental?.stuck
-      if (settings?.enabled === false) return "run" as const
-      const verdict = SessionStuck.detect(loaded.messages, {
-        repeat: settings?.repeat ?? SessionStuck.DEFAULTS.repeat,
-        edit_misses: settings?.edit_misses ?? SessionStuck.DEFAULTS.edit_misses,
-        command_failures: settings?.command_failures ?? SessionStuck.DEFAULTS.command_failures,
-        idle_steps: settings?.idle_steps ?? SessionStuck.DEFAULTS.idle_steps,
-      })
-      if (!verdict) return "run" as const
-      const sessionID = loaded.session.id
-      const signal = verdict.signal
-      const note = (mark: SessionStuck.Mark, text: string, description: string) =>
-        bus.publish(SessionEvent.Synthetic, { sessionID, text, description, metadata: SessionStuck.metadata(mark) })
-      if (verdict.level === "nudge") {
-        yield* note("nudge", SessionStuck.nudge(signal), `Stuck check: ${signal.summary}`)
-        return "reload" as const
-      }
-      // A subagent has no user watching it: it stops and reports, and its parent decides what comes next.
-      if (loaded.session.parentID) {
-        yield* note("stop", STUCK_STOP(signal.summary), `Stuck: ${signal.summary}`)
-        return "reload" as const
-      }
-      const brief = SessionStuck.brief(loaded.messages, signal)
-      const handoff =
-        loaded.tools.definitions.some((tool) => tool.name === ClaudeCodeTool.name) && ClaudeCodeTool.installed()
-      const answer = yield* forms
-        .ask({
-          sessionID,
-          title: "Looks stuck",
-          metadata: { kind: "stuck" },
-          fields: [
-            {
-              key: "choice",
-              description: handoff
-                ? `Looks stuck: ${signal.summary}. Hand off to Claude Code? It would get this brief:\n\n${brief.split("\n").slice(0, 30).join("\n")}`
-                : `Looks stuck: ${signal.summary}. (Claude Code is not available to hand off to: install \`claude\` and leave the claude_code tool allowed.)`,
-              type: "string",
-              required: true,
-              custom: false,
-              options: [
-                ...(handoff
-                  ? [
-                      {
-                        value: "handoff",
-                        label: "Hand off to Claude Code",
-                        description:
-                          "The model passes the brief to claude_code; you still approve the run, which uses your Claude plan",
-                      },
-                    ]
-                  : []),
-                {
-                  value: "steer",
-                  label: "Stop and let me steer",
-                  description: "End this turn; your next message continues",
-                },
-                {
-                  value: "continue",
-                  label: "Keep going",
-                  description: "Let the model continue; it is checked again later",
-                },
-              ],
-            },
-          ],
-        })
-        .pipe(Effect.orDie)
-      // A Location shutting down cancels the form; the resumed drain asks again.
-      if (answer.status === "cancelled" && lifecycle.isClosed()) return { continues: true }
-      const choice = answer.status === "answered" ? answer.answer.choice : "steer"
-      if (choice === "handoff") {
-        yield* note("handoff", STUCK_HANDOFF(brief), "Handing off to Claude Code")
-        return "reload" as const
-      }
-      if (choice === "continue") {
-        yield* note("continue", STUCK_CONTINUE, "Stuck check: keep going")
-        return "reload" as const
-      }
-      yield* note("steer", STUCK_STEER(signal.summary), "Stopped: looked stuck")
-      return { continues: false }
     })
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (
@@ -555,11 +617,20 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
+        yield* settleAssistant(sessionID, message.id)
       }
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        drain(input).pipe(
+          // Stopping the Session stops its background summary too, which would otherwise keep retrying the provider.
+          Effect.onInterrupt(() =>
+            input.interruption?.() === "user" ? compaction.cancel(input.sessionID) : Effect.void,
+          ),
+          Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )
@@ -570,11 +641,10 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Environment.node,
-    FileAccess.node,
     Flag.node,
     LocationLifecycle.node,
     Environments.node,
-    llmClient,
+    aiClient,
     SessionContext.node,
     SessionModelTransport.node,
     SessionStore.node,
@@ -584,11 +654,13 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    MediaLimit.node,
+    ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
+    ServerHandoff.node,
+    CodeModeRepl.node,
     ToolOutput.node,
     Database.node,
-    Config.node,
-    Form.node,
   ],
 })

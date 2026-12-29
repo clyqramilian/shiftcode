@@ -8,7 +8,8 @@
 //   node trace-proxy.mjs [listenPort=8090] [target=http://127.0.0.1:8080] [log=trace.jsonl]
 //
 // Point the harness at http://127.0.0.1:<listenPort>/v1 and read the JSONL log. Port 0 picks a
-// free port; the first line printed names it.
+// free port; the first line printed names it. TRACE_CACHE_SALT adds that `cache_salt` to every chat request, which
+// servers that support it (Splash, vLLM) use to keep the request away from prefixes other clients cached.
 import http from "node:http"
 import fs from "node:fs"
 
@@ -22,15 +23,19 @@ const contentText = (content) =>
 
 // Harnesses report a failed tool call to the model as the tool result's text, so this is a heuristic
 // on the start of that text. It is the same for every harness, which is what comparisons need.
-const FAILED = /^\s*(error|failed|failure|could not|cannot|unable|no match|not found|invalid|tool execution failed)\b|could not find|not found in|did not match|must match exactly|no changes made/i
+const FAILED =
+  /^\s*(error|failed|failure|could not|cannot|unable|no match|not found|invalid|tool execution failed)\b|could not find|not found in|did not match|must match exactly|no changes made/i
 // An edit whose old text was not found in the file: the edit-accuracy failure that costs a retry.
-const EDIT_MISS = /could not find (the )?(oldString|old_string|oldText|old text|exact text|text to replace)|(oldString|old_string|oldText) (was )?not found|must match exactly/i
+const EDIT_MISS =
+  /could not find (the )?(oldString|old_string|oldText|old text|exact text|text to replace)|(oldString|old_string|oldText) (was )?not found|must match exactly/i
 
 function summarize(body) {
   try {
     const req = JSON.parse(body)
     const messages = req.messages ?? []
-    const system = messages.filter((m) => m.role === "system").map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+    const system = messages
+      .filter((m) => m.role === "system")
+      .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
     // The tool messages after the last assistant message are the results of the previous step's calls.
     const lastAssistant = messages.findLastIndex((m) => m.role === "assistant")
     const names = new Map((messages[lastAssistant]?.tool_calls ?? []).map((c) => [c.id, c.function?.name]))
@@ -40,7 +45,12 @@ function summarize(body) {
       .map((m) => {
         const text = contentText(m.content)
         const head = text.slice(0, 300)
-        return { tool: names.get(m.tool_call_id), chars: text.length, failed: FAILED.test(head), edit_miss: EDIT_MISS.test(head) }
+        return {
+          tool: names.get(m.tool_call_id),
+          chars: text.length,
+          failed: FAILED.test(head),
+          edit_miss: EDIT_MISS.test(head),
+        }
       })
     return {
       model: req.model,
@@ -51,7 +61,21 @@ function summarize(body) {
       tools_chars: JSON.stringify(req.tools ?? []).length,
       total_chars: body.length,
       max_tokens: req.max_tokens ?? req.max_completion_tokens,
-      extra: Object.keys(req).filter((k) => !["model", "messages", "tools", "stream", "stream_options", "max_tokens", "max_completion_tokens", "temperature", "top_p", "tool_choice"].includes(k)),
+      extra: Object.keys(req).filter(
+        (k) =>
+          ![
+            "model",
+            "messages",
+            "tools",
+            "stream",
+            "stream_options",
+            "max_tokens",
+            "max_completion_tokens",
+            "temperature",
+            "top_p",
+            "tool_choice",
+          ].includes(k),
+      ),
       tool_results: results.length ? results : undefined,
     }
   } catch {
@@ -78,22 +102,47 @@ function responseInfo(text) {
   return found
 }
 
+function salted(body) {
+  const salt = process.env.TRACE_CACHE_SALT
+  if (!salt) return body
+  try {
+    return Buffer.from(JSON.stringify({ ...JSON.parse(body.toString()), cache_salt: salt }))
+  } catch {
+    return body
+  }
+}
+
 const server = http
   .createServer((req, res) => {
     const chunks = []
     req.on("data", (c) => chunks.push(c))
     req.on("end", () => {
-      const body = Buffer.concat(chunks)
+      const received = Buffer.concat(chunks)
+      const body = req.url.includes("chat/completions") ? salted(received) : received
       const id = ++n
       const started = Date.now()
       const info = req.url.includes("chat/completions") ? summarize(body.toString()) : undefined
       if (process.env.TRACE_DUMP_DIR && info) fs.writeFileSync(`${process.env.TRACE_DUMP_DIR}/req-${id}.json`, body)
       const up = http.request(
-        { host: target.hostname, port: target.port, path: req.url, method: req.method, headers: { ...req.headers, host: target.host } },
+        {
+          host: target.hostname,
+          port: target.port,
+          path: req.url,
+          method: req.method,
+          headers: {
+            ...req.headers,
+            host: target.host,
+            ...(req.headers["content-length"] ? { "content-length": body.length } : {}),
+          },
+        },
         (upRes) => {
           res.writeHead(upRes.statusCode ?? 502, upRes.headers)
           const out = []
+          let ttft
           upRes.on("data", (c) => {
+            // The first chunk with output, not the role or progress chunks a server sends before it.
+            if (info && ttft === undefined && /"(content|reasoning_content|reasoning|arguments)":"[^"]/.test(String(c)))
+              ttft = Date.now() - started
             out.push(c)
             res.write(c)
           })
@@ -109,11 +158,15 @@ const server = http
               status: upRes.statusCode,
               ...info,
               // llama.cpp's prompt_n counts only the tokens it had to process; usage counts the whole prompt.
-              prompt_n: t ? t.prompt_n : r.usage && r.usage.prompt_tokens - (r.usage.prompt_tokens_details?.cached_tokens ?? 0),
+              prompt_n: t
+                ? t.prompt_n
+                : r.usage && r.usage.prompt_tokens - (r.usage.prompt_tokens_details?.cached_tokens ?? 0),
               prompt_ms: t?.prompt_ms,
               cache_n: t ? t.cache_n : r.usage?.prompt_tokens_details?.cached_tokens,
               predicted_n: t?.predicted_n ?? r.usage?.completion_tokens,
               predicted_ms: t?.predicted_ms,
+              reasoning_n: r.usage?.completion_tokens_details?.reasoning_tokens,
+              ttft_ms: ttft,
               timings: Boolean(t),
               finish: r.finish,
               tool_calls: r.calls.size ? [...r.calls.values()] : undefined,
@@ -130,4 +183,6 @@ const server = http
       up.end(body)
     })
   })
-  .listen(port, "127.0.0.1", () => console.log(`trace proxy :${server.address().port} -> ${target.origin}, log ${logPath}`))
+  .listen(port, "127.0.0.1", () =>
+    console.log(`trace proxy :${server.address().port} -> ${target.origin}, log ${logPath}`),
+  )

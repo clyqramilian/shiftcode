@@ -7,7 +7,7 @@ import { Effect, Schema } from "effect"
 import { Environment } from "../environment/index.js"
 import type { Files } from "../environment/index.js"
 import { Mime } from "../mime.js"
-import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
+import { AbsolutePath, PositiveInt } from "../schema.js"
 
 export const MAX_READ_LINES = 2_000
 export const MAX_READ_BYTES = 50 * 1024
@@ -57,22 +57,11 @@ export class DirectoryOffsetError extends Schema.TaggedError<DirectoryOffsetErro
   }
 }
 
-export type ReadError =
-  | Environment.NotFound
-  | Environment.Failed
-  | BinaryFileError
-  | MediaIngestLimitError
-  | PathKindError
-  | DirectoryOffsetError
-
 export const PageInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int),
-  limit: Schema.optionalKey(NonNegativeInt),
+  limit: Schema.optionalKey(PositiveInt),
 })
 export type PageInput = typeof PageInput.Type
-/** How much one page holds. */
-export type PageLimits = { readonly maxLines: number; readonly maxBytes: number }
-const DEFAULT_LIMITS: PageLimits = { maxLines: MAX_READ_LINES, maxBytes: MAX_READ_BYTES }
 
 export const TextContent = Schema.Struct({
   type: Schema.Literal("text"),
@@ -116,7 +105,6 @@ export const read = Effect.fn("ReadTool.read")(function* (
   input: AbsolutePath,
   resource: string,
   page: PageInput = {},
-  limits: PageLimits = DEFAULT_LIMITS,
 ) {
   const virtual = resource.startsWith("skill://")
   const first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
@@ -125,7 +113,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
         if (error.actual !== "directory") return yield* new PathKindError({ resource, expected: "a file or directory" })
         if (page.offset !== undefined && page.offset < 0) return yield* new DirectoryOffsetError({ resource })
         return yield* files.list(input).pipe(
-          Effect.map((entries) => list(entries, page, limits, virtual ? "/" : path.sep)),
+          Effect.map((entries) => list(entries, page, virtual ? "/" : path.sep)),
           Effect.catchTag("Environment.WrongKind", () =>
             Effect.fail(new PathKindError({ resource, expected: "a file or directory" })),
           ),
@@ -136,7 +124,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
   if ("type" in first) return first
 
   const media = Mime.detectMedia(first.bytes)
-  if (media && MEDIA_MIMES.has(media)) {
+  if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)
@@ -149,18 +137,18 @@ export const read = Effect.fn("ReadTool.read")(function* (
     }
   }
 
-  const paged = first.info.size > limits.maxBytes || page.offset !== undefined || page.limit !== undefined
+  const paged = first.info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
   if (!paged) {
     if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
     const content = new TextDecoder().decode(first.bytes)
     const lines = content.split("\n")
     // A final separator ends the last physical line; keep it in whole-file content.
     const count = lines.at(-1) === "" ? lines.length - 1 : lines.length
-    if (count <= limits.maxLines && Buffer.byteLength(content) <= limits.maxBytes)
+    if (count <= MAX_READ_LINES && Buffer.byteLength(content) <= MAX_READ_BYTES)
       return { type: "text" as const, content, offset: 1, lineCount: count }
   }
 
-  return yield* textPage(files, input, resource, first, page, limits)
+  return yield* textPage(files, input, resource, first, page)
 })
 
 const readFile = (
@@ -184,11 +172,9 @@ const textPage = Effect.fnUntraced(function* (
   resource: string,
   first: { bytes: Uint8Array; info: { size: number } },
   page: PageInput,
-  limits: PageLimits,
 ) {
   const requested = page.offset || 1
-  const limit = Math.min(page.limit || limits.maxLines, limits.maxLines)
-  const maxBytes = limits.maxBytes
+  const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
   const checkpoints: Checkpoint[] = []
   const entries: string[] = []
   let size = 0
@@ -226,14 +212,14 @@ const textPage = Effect.fnUntraced(function* (
       start = point.byte + local + 1
     }
     for (let line = Math.max(point.firstLine, from); line <= point.lastLine; line++) {
-      if (!tail && (entries.length >= limit || size >= maxBytes)) {
+      if (!tail && (entries.length >= limit || size >= MAX_READ_BYTES)) {
         next = line
         return
       }
       const lf = chunk.indexOf(10, local)
       const end = point.byte + (lf < 0 ? chunk.length : lf)
       const bytes = end - start
-      const tooLarge = bytes > maxBytes
+      const tooLarge = bytes > MAX_READ_BYTES
       if (tooLarge && !tail && entries.length > 0) {
         next = line
         return
@@ -267,7 +253,7 @@ const textPage = Effect.fnUntraced(function* (
       } else {
         if (text.endsWith("\r")) text = text.slice(0, -1)
         const cost = Buffer.byteLength(text) + (entries.length > 0 ? 1 : 0)
-        if (!tail && entries.length > 0 && size + cost > maxBytes) {
+        if (!tail && entries.length > 0 && size + cost > MAX_READ_BYTES) {
           next = line
           return
         }
@@ -305,14 +291,14 @@ const textPage = Effect.fnUntraced(function* (
     // line already too large for a page ends one that has lines, without reading the rest of it.
     if (
       next === undefined &&
-      (entries.length >= limit || size >= maxBytes || (entries.length > 0 && byte - start > maxBytes)) &&
+      (entries.length >= limit || size >= MAX_READ_BYTES || (entries.length > 0 && byte - start > MAX_READ_BYTES)) &&
       consumed < byte
     )
       next = requested + entries.length
     if (next !== undefined || byte >= first.info.size) break
     // Grow only while skipping lines or scanning past a line too large for a page; keep page reads small.
     const length =
-      entries.length > 0 || (requested > 0 && total >= requested - 1 && byte - start <= maxBytes)
+      entries.length > 0 || (requested > 0 && total >= requested - 1 && byte - start <= MAX_READ_BYTES)
         ? FIRST_CHUNK
         : Math.max(FIRST_CHUNK, Math.min(chunk.length * 4, MAX_SCAN_CHUNK))
     const more = yield* range(byte, Math.min(length, first.info.size - byte))
@@ -340,7 +326,7 @@ const textPage = Effect.fnUntraced(function* (
       if (next !== undefined) break
     }
     if (tail) {
-      while (size > maxBytes && entries.length > 1) {
+      while (size > MAX_READ_BYTES && entries.length > 1) {
         size -= Buffer.byteLength(entries.shift() ?? "") + 1
         from++
       }
@@ -360,14 +346,9 @@ const textPage = Effect.fnUntraced(function* (
   }
 })
 
-const list = (
-  items: ReadonlyArray<Environment.DirEntry>,
-  page: PageInput,
-  limits: PageLimits,
-  sep = path.sep,
-): DirectoryContent => {
+const list = (items: ReadonlyArray<Environment.DirEntry>, page: PageInput, sep = path.sep): DirectoryContent => {
   const offset = page.offset || 1
-  const limit = Math.min(page.limit || limits.maxLines, limits.maxLines)
+  const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
   const visible = items
     .flatMap((item) =>
       item.type === "other"

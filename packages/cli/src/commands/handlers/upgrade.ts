@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { intro, log, outro, spinner } from "@clack/prompts"
 import { Effect, Option } from "effect"
 import { Commands } from "../commands"
@@ -12,9 +13,8 @@ export default Runtime.handler(
   Effect.fn("cli.upgrade")(
     function* (input) {
       intro("Upgrade")
-      // shiftcode is built from source; opencode's upgrade path would install opencode over it.
-      if (Updater.SHIFTCODE) {
-        log.warn("shiftcode is built from source. Pull the repository and rebuild with script/shiftcode/install.sh.")
+      if (Product.shiftcode) {
+        log.warn("ShiftCode is built from source. Pull its repository and run script/shiftcode/build.sh again.")
         outro("Nothing to do")
         return
       }

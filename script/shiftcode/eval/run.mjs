@@ -1,32 +1,34 @@
 #!/usr/bin/env node
-// Runs the eval tasks against one or more harness configs and records pass/fail, time, prompt
-// processing and tool failures per run. See README.md ("Benchmark") for how to use it.
+// Runs the eval tasks against one or more harness configs and records pass/fail, time, tokens and tool failures per
+// run. See docs/shiftcode/benchmark.md.
 //
-//   node script/shiftcode/eval/run.mjs --harness shiftcode [--harness new=shiftcode --var new.bin=...]
-//     [--target http://127.0.0.1:8080] [--runs 3] [--tasks a,b] [--out dir] [--timeout 900] [--keep]
-//     [--warm | --restart-cmd '<shell command>']
+//   node script/shiftcode/eval/run.mjs --harness shiftcode --harness opencode
+//     [--target http://127.0.0.1:8000] [--runs 3] [--jobs 1] [--tasks a,b] [--out dir] [--timeout 900] [--keep]
+//     [--warm | --reset salt|slots|restart [--restart-cmd '<shell command>']]
 //   node script/shiftcode/eval/run.mjs --selftest
 //
-// Every run starts with a cold server: before it, the runner erases the server's slots (llama.cpp
-// `POST /slots/<id>?action=erase`), or runs --restart-cmd and waits for the server to answer again.
-// --warm keeps whatever the server has cached. Results record which, and the report keeps them apart.
+// Every run gets a fresh copy of the task's repo and a fresh sandbox for the harness's config, data, state and cache,
+// so nothing you have installed is read or changed. A harness that talks to an OpenAI-compatible server goes through
+// trace-proxy.mjs. One marked `"proxy": false` (a subscription provider, say) is measured from its own JSON events.
 //
-// Each run copies a task's repo/ to a temp git repo, starts trace-proxy.mjs in front of --target,
-// runs the harness there with the task's prompt, then copies in the task's hidden/ tests (which the
-// agent never sees) and runs the task's test command. Results go to <out>/results.jsonl, one line per
-// run, and a rerun with the same --out skips runs already recorded. report.mjs summarizes them.
-import { spawn, spawnSync } from "node:child_process"
+// Runs start cold unless --warm. `--reset salt` (default) gives each run its own `cache_salt`; `slots` erases
+// llama.cpp's slots; `restart` runs --restart-cmd and waits. Each result records the cached tokens of its first
+// request, and a cold run that has any prints a warning. Raise --jobs only for hosted models: on a local server
+// parallel runs measure each other.
+import { spawn, spawnSync, execFile } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { report } from "./report.mjs"
 
 const here = import.meta.dirname
 const repoRoot = path.resolve(here, "../../..")
 const args = parseArgs(process.argv.slice(2))
 const tasks = loadTasks(args.tasks)
-const cache = args.warm ? "warm" : "cold"
-const reset = args.warm ? "none" : args.restartCmd ? "restart" : "slot-erase"
+// A provider without a proxy manages its own cache, which no run can reset.
+const cacheOf = (harness) => (harness.proxy === false ? "provider" : args.warm ? "warm" : "cold")
+const reset = args.warm ? "none" : args.reset
 
 if (args.selftest) process.exit(selftest(tasks) ? 0 : 1)
 await main()
@@ -35,7 +37,7 @@ async function main() {
   if (!args.harness.length) fail("Pass at least one --harness (a name in harnesses/ or a path), or --selftest.")
   const harnesses = args.harness.map(loadHarness)
   for (const harness of harnesses) {
-    const bin = String(substitute(harness.cmd[0], substitute(harness.vars, { repo: repoRoot })))
+    const bin = String(substitute(harness.cmd[0], substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() })))
     if (spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin]).status !== 0)
       fail(`${harness.label}: cannot run ${bin}. Install it, or pass --var ${harness.label}.bin=<path>.`)
   }
@@ -43,134 +45,312 @@ async function main() {
   fs.mkdirSync(out, { recursive: true })
   const resultsPath = path.join(out, "results.jsonl")
   const done = new Set(readJsonl(resultsPath).map((r) => `${r.harness}/${r.cache ?? "warm"}/${r.task}/${r.run}`))
-  if (!(await reachable(args.target))) fail(`No OpenAI-compatible server answers at ${args.target}/v1/models.`)
-  if (reset === "slot-erase" && !(await eraseSlots()))
+  const proxied = harnesses.some((harness) => harness.proxy !== false)
+  if (proxied && !(await reachable(args.target)))
+    fail(`No OpenAI-compatible server answers at ${args.target}/v1/models.`)
+  if (proxied && reset === "slots" && !(await eraseSlots()))
     fail(
-      `${args.target} does not let the runner erase its slots, so runs cannot start cold. llama.cpp serves ` +
-        "POST /slots/<id>?action=erase only when started with --slot-save-path. Start it that way, pass " +
-        "--restart-cmd '<command that restarts the server>', or pass --warm.",
+      `${args.target} does not let the runner erase its slots. llama.cpp serves POST /slots/<id>?action=erase only ` +
+        "when started with --slot-save-path. Use --reset salt, --reset restart or --warm.",
     )
-  console.log(`${tasks.length} tasks x ${harnesses.length} harnesses x ${args.runs} runs -> ${out}`)
+  for (const harness of harnesses) harness.template = await setup(harness, out)
+  console.log(
+    `${tasks.length} tasks x ${harnesses.length} harnesses x ${args.runs} runs, ${args.jobs} at a time -> ${out}`,
+  )
 
-  // Runs interleave harnesses and tasks, so slow drift on the machine (heat, other load) spreads
-  // across configs instead of landing on whichever ran last.
+  // Runs interleave harnesses, so drift on the machine or the service spreads across configs. The first harness of
+  // each pair alternates, so neither always goes first.
+  const queue = []
   for (let run = 1; run <= args.runs; run++)
-    for (const task of tasks)
-      for (const harness of harnesses) {
-        if (done.has(`${harness.label}/${cache}/${task.id}/${run}`)) continue
-        const missing = missingTools(task)
-        if (missing.length) {
-          console.log(`skip ${task.id}: needs ${missing.join(", ")}`)
-          continue
-        }
-        const result = await runOne(task, harness, run, out)
-        fs.appendFileSync(resultsPath, JSON.stringify(result) + "\n")
-        console.log(
-          `${result.pass ? "PASS" : "FAIL"} ${harness.label} ${task.id} #${run}: ${result.wall_s.toFixed(0)} s, ` +
-            `${result.requests} requests, prefill ${result.prefill_s.toFixed(1)} s (${result.prompt_tokens} new + ` +
-            `${result.cached_tokens} cached tokens), ${result.gen_tokens} generated, ${result.tool_errors} tool errors, ` +
-            `${result.edit_misses} edit misses${result.timed_out ? ", TIMED OUT" : ""}`,
-        )
-        if (cache === "cold" && result.first_cached_tokens > 0)
-          console.log(
-            `  warning: this cold run's first request reused ${result.first_cached_tokens} cached tokens. ` +
-              (reset === "restart"
-                ? "Check that --restart-cmd really stops the server."
-                : "The server kept prompt state after the slot erase (llama.cpp's --cache-ram prompt cache " +
-                  "survives it); use --restart-cmd for a fully cold start."),
-          )
+    for (const [index, task] of tasks.entries()) {
+      const missing = missingTools(task)
+      if (missing.length) {
+        console.log(`skip ${task.id}: needs ${missing.join(", ")}`)
+        continue
       }
+      const shift = (run + index) % harnesses.length
+      for (const harness of [...harnesses.slice(shift), ...harnesses.slice(0, shift)])
+        if (!done.has(`${harness.label}/${cacheOf(harness)}/${task.id}/${run}`)) queue.push({ task, harness, run })
+    }
+  const work = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const result = await runOne(next.task, next.harness, next.run, out)
+      if (result.slept) {
+        console.log(`SLEPT ${result.harness} ${result.task} #${result.run}: the machine slept during it, not recorded`)
+        continue
+      }
+      // Killed from outside, not by the timeout: it says nothing about the harness, so a rerun with --out repeats it.
+      if (!result.timed_out && (result.exit_code === null || result.exit_code > 128)) {
+        console.log(`KILLED ${result.harness} ${result.task} #${result.run}: not recorded`)
+        continue
+      }
+      fs.appendFileSync(resultsPath, JSON.stringify(result) + "\n")
+      console.log(
+        `${result.pass ? "PASS" : "FAIL"} ${result.harness} ${result.task} #${result.run}: ${result.wall_s.toFixed(0)} s, ` +
+          `${result.requests} requests, ${result.prompt_tokens} new + ${result.cached_tokens} cached, ` +
+          `${result.gen_tokens} out, ${result.tool_calls} tools, ${result.tool_errors} errors, ` +
+          `${result.edit_misses} edit misses${result.timed_out ? ", TIMED OUT" : ""}`,
+      )
+      if (result.cache === "cold" && result.first_cached_tokens > 0)
+        console.log(`  warning: this cold run's first request reused ${result.first_cached_tokens} cached tokens.`)
+    }
+  }
+  await Promise.all(Array.from({ length: args.jobs }, work))
 
   const md = report(readJsonl(resultsPath))
   fs.writeFileSync(path.join(out, "report.md"), md)
   console.log("\n" + md)
 }
 
+// A harness's `setup` commands run once, in a sandbox every run then starts from as a copy: sign-in markers, say.
+async function setup(harness, out) {
+  const template = path.join(out, "sandboxes", harness.label)
+  fs.rmSync(template, { recursive: true, force: true })
+  fs.mkdirSync(template, { recursive: true })
+  const vars = {
+    ...substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() }),
+    repo: repoRoot,
+    userHome: os.homedir(),
+    sandbox: template,
+    baseURL: "",
+  }
+  for (const [file, content] of Object.entries(harness.files ?? {}))
+    writeFile(template, file, substitute(content, vars))
+  for (const command of harness.setup ?? []) {
+    const [cmd, ...rest] = substitute(command, vars)
+    const done = await exec(cmd, rest, { cwd: template, env: environment(harness, vars), timeout: 120_000 })
+    if (done.code !== 0) fail(`${harness.label}: setup failed\n${done.stdout}${done.stderr}`)
+  }
+  return template
+}
+
+function writeFile(root, file, content) {
+  const target = path.join(root, file)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, typeof content === "string" ? content : JSON.stringify(content))
+}
+
+// The caller's environment without its own harness settings, plus the harness's.
+function environment(harness, vars) {
+  const own = Object.entries(substitute(harness.env ?? {}, vars)).map(([k, v]) => [
+    k,
+    typeof v === "string" ? v : JSON.stringify(v),
+  ])
+  const inherited = Object.entries(process.env).filter(
+    ([key]) => !/^(OPENCODE|SHIFTCODE|PI|OPPI|CLAUDE|CLAUDECODE)(_|$)/.test(key),
+  )
+  return { ...Object.fromEntries(inherited), ...Object.fromEntries(own) }
+}
+
 async function runOne(task, harness, run, out) {
-  const dir = path.join(out, "runs", harness.label, cache, task.id, String(run))
+  const dir = path.join(out, "runs", harness.label, cacheOf(harness), task.id, String(run))
   fs.mkdirSync(dir, { recursive: true })
-  if (reset === "slot-erase" && !(await eraseSlots()))
+  const proxied = harness.proxy !== false
+  if (proxied && reset === "slots" && !(await eraseSlots()))
     fail(`Erasing the server's slots failed before ${task.id} #${run}.`)
-  if (reset === "restart") await restartServer()
+  if (proxied && reset === "restart") await restartServer()
   const workdir = prepare(task)
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "shiftcode-sandbox-"))
+  fs.cpSync(harness.template, sandbox, { recursive: true })
+  fs.mkdirSync(path.join(sandbox, "home"), { recursive: true })
   const tracePath = path.join(dir, "trace.jsonl")
   fs.rmSync(tracePath, { force: true })
-  const proxy = await startProxy(harness.proxyPort ?? 0, tracePath)
+  const salt = reset === "salt" ? `${path.basename(out)}/${harness.label}/${task.id}/${run}/${Date.now()}` : ""
+  const proxy = proxied ? await startProxy(0, tracePath, salt) : undefined
   const vars = {
-    ...substitute(harness.vars, { repo: repoRoot }),
+    ...substitute(harness.vars, { repo: repoRoot, userHome: os.homedir() }),
     prompt: task.prompt,
     workdir,
+    sandbox,
+    userHome: os.homedir(),
     repo: repoRoot,
-    baseURL: `http://127.0.0.1:${proxy.port}/v1`,
+    baseURL: proxy ? `http://127.0.0.1:${proxy.port}/v1` : "",
   }
+  // Files name the proxy's port, so they are written again for each run.
+  for (const [file, content] of Object.entries(harness.files ?? {})) writeFile(sandbox, file, substitute(content, vars))
   const [cmd, ...cmdArgs] = substitute(harness.cmd, vars)
-  const env = Object.fromEntries(
-    Object.entries(substitute(harness.env ?? {}, vars)).map(([k, v]) => [
-      k,
-      typeof v === "string" ? v : JSON.stringify(v),
-    ]),
-  )
   const timeout = (task.timeout ?? args.timeout) * 1000
   const started = Date.now()
-  const agent = await exec(cmd, cmdArgs, { cwd: workdir, env: { ...process.env, ...env }, timeout })
+  const agent = await exec(cmd, cmdArgs, { cwd: workdir, env: environment(harness, vars), timeout, memory: true })
   const wall_s = (Date.now() - started) / 1000
-  // Wait for the port to be free again: pi's config uses a fixed one.
-  await new Promise((resolve) => proxy.process.once("exit", resolve).kill())
+  if (proxy) await new Promise((resolve) => proxy.process.once("exit", resolve).kill())
   fs.writeFileSync(path.join(dir, "stdout.txt"), agent.stdout)
   fs.writeFileSync(path.join(dir, "stderr.txt"), agent.stderr)
+  const diff = spawnSync("git", ["diff", "HEAD"], { cwd: workdir, encoding: "utf8" })
+  fs.writeFileSync(path.join(dir, "changes.diff"), diff.stdout ?? "")
 
   // Hidden tests overwrite same-named files, so an agent that edited the visible tests is still
   // judged by the originals.
   fs.cpSync(path.join(task.dir, "hidden"), workdir, { recursive: true })
   const test = await exec("sh", ["-c", task.test], { cwd: workdir, env: process.env, timeout: 300_000 })
   fs.writeFileSync(path.join(dir, "test.txt"), test.stdout + test.stderr)
-  if (!args.keep) fs.rmSync(workdir, { recursive: true, force: true })
 
   const trace = readJsonl(tracePath)
-  const tools = harness.output === "opencode-json" ? opencodeTools(agent.stdout) : proxyTools(trace)
-  const sum = (key) => trace.reduce((n, t) => n + (t[key] ?? 0), 0)
-  const first = trace.find((t) => t.tools?.length)
+  const piEvents = harness.output === "pi-json"
+  const usage = proxied ? proxyUsage(trace) : piEvents ? piUsage(agent.stdout) : eventUsage(agent.stdout, sandbox)
+  const tools =
+    harness.output === "opencode-json"
+      ? opencodeTools(agent.stdout)
+      : piEvents
+        ? piTools(agent.stdout)
+        : proxyTools(trace)
+  if (!args.keep) for (const item of [workdir, sandbox]) fs.rmSync(item, { recursive: true, force: true })
   return {
     task: task.id,
     harness: harness.label,
     run,
-    cache,
-    cache_reset: reset,
+    cache: cacheOf(harness),
+    cache_reset: proxied ? reset : "none",
+    started: new Date(started).toISOString(),
     pass: test.code === 0,
     exit_code: agent.code,
     timed_out: agent.timedOut,
+    ...(agent.slept ? { slept: true } : {}),
     wall_s,
+    ...usage,
+    ...tools,
+    harness_peak_rss_mb: agent.peakRssMb,
+    source: proxied ? "proxy" : "events",
+  }
+}
+
+function total(items, key) {
+  return items.reduce((n, item) => n + (item[key] ?? 0), 0)
+}
+
+function proxyUsage(trace) {
+  const first = trace.find((t) => t.tools?.length)
+  return {
     requests: trace.length,
     side_requests: trace.filter((t) => !t.tools?.length).length,
-    prompt_tokens: sum("prompt_n"),
-    cached_tokens: sum("cache_n"),
-    prefill_s: sum("prompt_ms") / 1000,
-    gen_tokens: sum("predicted_n"),
-    gen_s: sum("predicted_ms") / 1000,
+    prompt_tokens: total(trace, "prompt_n"),
+    cached_tokens: total(trace, "cache_n"),
+    prefill_s: total(trace, "prompt_ms") / 1000,
+    gen_tokens: total(trace, "predicted_n"),
+    reasoning_tokens: total(trace, "reasoning_n"),
+    gen_s: total(trace, "predicted_ms") / 1000,
+    ttft_first_ms: first?.ttft_ms,
+    ttft_ms: trace.flatMap((t) => (t.tools?.length && t.ttft_ms !== undefined ? [t.ttft_ms] : [])),
     first_prompt_tokens: first ? (first.prompt_n ?? 0) + (first.cache_n ?? 0) : 0,
-    // Cached tokens on the run's very first request: 0 when the run really started cold.
     first_cached_tokens: trace[0]?.cache_n ?? 0,
     max_prompt_tokens: Math.max(0, ...trace.map((t) => (t.prompt_n ?? 0) + (t.cache_n ?? 0))),
     tool_output_chars: trace.flatMap((t) => t.tool_results ?? []).reduce((n, r) => n + r.chars, 0),
-    ...tools,
     server_timings: trace.length > 0 && trace.every((t) => t.timings),
     http_errors: trace.filter((t) => t.status !== 200).length,
   }
 }
 
+// Without a proxy: the usage the provider reported for each step, and first-token times from the sandbox's database.
+// Title and other side requests are not in these events, so `side_requests` stays unset rather than claiming none.
+function eventUsage(stdout, sandbox) {
+  const list = events(stdout)
+  const ttft = firstTokens(sandbox)
+  return {
+    ...stepUsage(
+      list
+        .filter((e) => e.type === "step_finish")
+        .map(({ part: { tokens: t } }) => ({
+          // What the provider had to process: uncached input and what it wrote to its cache.
+          fresh: (t.input ?? 0) + (t.cache?.write ?? 0),
+          cached: t.cache?.read ?? 0,
+          output: (t.output ?? 0) + (t.reasoning ?? 0),
+          reasoning: t.reasoning ?? 0,
+        })),
+    ),
+    ttft_first_ms: ttft[0],
+    ttft_ms: ttft,
+    tool_output_chars: list
+      .filter((e) => e.type === "tool_use")
+      .reduce((n, e) => n + String(e.part.state.output ?? e.part.state.error ?? "").length, 0),
+    errors: list.filter((e) => e.type === "error").length,
+  }
+}
+
+// Pi's `--mode json`. Its events carry no time of the first token, so none is reported. The bridge gives reasoning
+// tokens inside `output`.
+function piUsage(stdout) {
+  const list = events(stdout)
+  const replies = list.flatMap((e) => (e.type === "message_end" && e.message.role === "assistant" ? [e.message] : []))
+  return {
+    ...stepUsage(
+      replies.map(({ usage: u }) => ({
+        fresh: (u.input ?? 0) + (u.cacheWrite ?? 0),
+        cached: u.cacheRead ?? 0,
+        output: u.output ?? 0,
+        reasoning: u.reasoning ?? 0,
+      })),
+    ),
+    tool_output_chars: list
+      .filter((e) => e.type === "tool_execution_end")
+      .flatMap((e) => e.result?.content ?? [])
+      .reduce((n, part) => n + (part.text?.length ?? 0), 0),
+    errors: replies.filter((message) => message.stopReason === "error").length,
+  }
+}
+
+function piTools(stdout) {
+  const calls = events(stdout).filter((e) => e.type === "tool_execution_end")
+  // A command that ran and exited non-zero is an answer, not a failed call; OpenCode does not count those either.
+  const failed = calls.filter(
+    (e) =>
+      e.isError && e.result?.structuredContent?.exit_code === undefined && !/exit code|exited with/i.test(piText(e)),
+  )
+  return {
+    tool_calls: calls.length,
+    tool_errors: failed.length,
+    edit_misses: failed.filter((e) => e.toolName === "edit").length,
+  }
+}
+
+function piText(e) {
+  return (e.result?.content ?? []).map((part) => part.text ?? "").join("")
+}
+
+function stepUsage(rows) {
+  return {
+    requests: rows.length,
+    prompt_tokens: total(rows, "fresh"),
+    cached_tokens: total(rows, "cached"),
+    gen_tokens: total(rows, "output"),
+    reasoning_tokens: total(rows, "reasoning"),
+    first_prompt_tokens: rows[0] ? rows[0].fresh + rows[0].cached : 0,
+    first_cached_tokens: rows[0]?.cached ?? 0,
+    max_prompt_tokens: Math.max(0, ...rows.map((r) => r.fresh + r.cached)),
+  }
+}
+
+function firstTokens(sandbox) {
+  const files = fs.globSync("**/*.db", { cwd: sandbox }).map((file) => path.join(sandbox, file))
+  return files.flatMap((file) => {
+    try {
+      const db = new DatabaseSync(file, { readOnly: true })
+      const rows = db.prepare("select data from session_message where type = 'assistant' order by seq").all()
+      db.close()
+      return rows.flatMap((row) => {
+        const time = JSON.parse(row.data).time
+        return time?.firstToken === undefined ? [] : [time.firstToken - time.created]
+      })
+    } catch {
+      return []
+    }
+  })
+}
+
+function events(stdout) {
+  return stdout.split("\n").flatMap((line) => {
+    if (!line.startsWith("{")) return []
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return []
+    }
+  })
+}
+
 // shiftcode and opencode with --format json report each tool call's status, and Code Mode's
 // `execute` lists the calls it made inside, so these counts are exact.
 function opencodeTools(stdout) {
-  const calls = stdout
-    .split("\n")
-    .flatMap((line) => {
-      if (!line.startsWith("{")) return []
-      try {
-        return [JSON.parse(line)]
-      } catch {
-        return []
-      }
-    })
+  const calls = events(stdout)
     .filter((e) => e.type === "tool_use")
     .flatMap((e) => {
       const inner = e.part.state.metadata?.metadata?.toolCalls
@@ -205,12 +385,13 @@ function prepare(task) {
   return workdir
 }
 
-function startProxy(port, logPath) {
+function startProxy(port, logPath, salt) {
   const child = spawn(
     process.execPath,
     [path.join(here, "..", "trace-proxy.mjs"), String(port), args.target, logPath],
     {
       stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, TRACE_CACHE_SALT: salt },
     },
   )
   return new Promise((resolve, reject) => {
@@ -236,6 +417,22 @@ function exec(cmd, cmdArgs, options) {
     const stdout = []
     const stderr = []
     let timedOut = false
+    // Timers stop while the machine sleeps, so a long gap between ticks means the run says nothing about the harness.
+    let slept = false
+    let tick = Date.now()
+    const watch = setInterval(() => {
+      if (Date.now() - tick > 20_000) slept = true
+      tick = Date.now()
+    }, 1000)
+    // Resident memory of the harness and everything it started, sampled twice a second.
+    let peakRssKb = 0
+    const sampler = options.memory
+      ? setInterval(() => {
+          execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], (error, text) => {
+            if (!error) peakRssKb = Math.max(peakRssKb, treeRss(child.pid, text))
+          })
+        }, 500)
+      : undefined
     child.stdout.on("data", (c) => stdout.push(c))
     child.stderr.on("data", (c) => stderr.push(c))
     const timer = setTimeout(() => {
@@ -245,7 +442,16 @@ function exec(cmd, cmdArgs, options) {
     }, options.timeout)
     const finish = (code) => {
       clearTimeout(timer)
-      resolve({ code, timedOut, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() })
+      clearInterval(sampler)
+      clearInterval(watch)
+      resolve({
+        code,
+        timedOut,
+        slept,
+        peakRssMb: Math.round(peakRssKb / 1024),
+        stdout: Buffer.concat(stdout).toString(),
+        stderr: Buffer.concat(stderr).toString(),
+      })
     }
     child.on("error", (e) => {
       stderr.push(Buffer.from(String(e)))
@@ -253,6 +459,16 @@ function exec(cmd, cmdArgs, options) {
     })
     child.on("close", finish)
   })
+}
+
+function treeRss(root, text) {
+  const rows = text
+    .trim()
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/).map(Number))
+  const children = Map.groupBy(rows, (row) => row[1])
+  const visit = (pid) => (children.get(pid) ?? []).reduce((sum, row) => sum + row[2] + visit(row[0]), 0)
+  return (rows.find((row) => row[0] === root)?.[2] ?? 0) + visit(root)
 }
 
 function kill(child, signal) {
@@ -388,7 +604,7 @@ function loadHarness(spec) {
 }
 
 function parseArgs(argv) {
-  const out = { harness: [], vars: [], runs: 3, timeout: 900, target: "http://127.0.0.1:8080" }
+  const out = { harness: [], vars: [], runs: 3, jobs: 1, reset: "salt", timeout: 900, target: "http://127.0.0.1:8000" }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     const value = () => argv[++i] ?? fail(`${flag} needs a value`)
@@ -396,6 +612,8 @@ function parseArgs(argv) {
     else if (flag === "--var") out.vars.push(value().split(/=(.*)/s).slice(0, 2))
     else if (flag === "--target") out.target = value().replace(/\/+(v1\/?)?$/, "")
     else if (flag === "--runs") out.runs = Number(value())
+    else if (flag === "--jobs") out.jobs = Number(value())
+    else if (flag === "--reset") out.reset = value()
     else if (flag === "--timeout") out.timeout = Number(value())
     else if (flag === "--tasks") out.tasks = value()
     else if (flag === "--out") out.out = value()
@@ -408,7 +626,8 @@ function parseArgs(argv) {
         `Unknown option ${flag}. See the comment at the top of ${path.relative(process.cwd(), import.meta.filename)}.`,
       )
   }
-  if (out.warm && out.restartCmd) fail("--warm and --restart-cmd contradict each other.")
+  if (!["salt", "slots", "restart"].includes(out.reset)) fail("--reset takes salt, slots or restart.")
+  if (out.reset === "restart" && !out.restartCmd) fail("--reset restart needs --restart-cmd.")
   return out
 }
 

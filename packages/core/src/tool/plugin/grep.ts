@@ -4,7 +4,6 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import path from "path"
-import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
@@ -21,22 +20,23 @@ export const Input = Schema.Struct({
   pattern: FileSystem.GrepInput.fields.pattern
     .check(Schema.isMinLength(1, { message: "Pattern must not be empty" }))
     .annotate({
-      description: "Regex, or text with literal",
+      description: "Regular expression or literal text to match in file contents.",
     }),
   path: Schema.optionalKey(RelativePath).annotate({
-    description: "File or directory (default: current)",
+    description: "File or directory to search. Defaults to the current working directory.",
   }),
   include: FileSystem.GrepInput.fields.include.annotate({
-    description: 'File glob, e.g. "*.{ts,tsx}"',
+    description: 'Glob pattern to filter files (for example, "*.js" or "*.{ts,tsx}")',
   }),
   literal: FileSystem.GrepInput.fields.literal.annotate({
-    description: "Match pattern as exact text",
+    description:
+      "Treat `pattern` as exact text instead of a regular expression (default: false). When true, alternation (`|`) and other regex operators are matched literally; omit `literal` for regex searches.",
   }),
   caseSensitive: FileSystem.GrepInput.fields.caseSensitive.annotate({
-    description: "Default true",
+    description: "Use case-sensitive matching (default: true).",
   }),
   limit: FileSystem.GrepInput.fields.limit.annotate({
-    description: `Max lines (default ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
+    description: `Maximum number of matching lines to return (default: ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
   }),
 })
 
@@ -87,7 +87,6 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
-    const app = yield* App.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -95,7 +94,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description:
-            "Search file contents with a ripgrep regex or literal text. Returns paths, line numbers and matching lines.",
+            "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -143,7 +142,7 @@ export const Plugin = {
                   }),
                 ),
                 truncated: result.truncated,
-                maxBytes: ToolOutput.limits(app, Config.latest(yield* config.entries(), "tool_output")).maxBytes,
+                maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
               }
             }).pipe(
               Effect.map((result) => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Measures how many prompt tokens an OpenAI-compatible llama.cpp server (MoEShift) reads again at each kind of
+// Measures how many prompt tokens an OpenAI-compatible server with llama.cpp `timings` reads again at each kind of
 // boundary shiftcode produces, from the server's own numbers in the last stream chunk: `timings.prompt_n` (tokens
 // read), `timings.cache_n` (tokens reused), `timings.prompt_ms` and `usage.prompt_tokens`.
 //

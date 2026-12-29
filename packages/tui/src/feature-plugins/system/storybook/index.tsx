@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../../util/terminal-dimensions"
 import { createSignal, For, type JSX } from "solid-js"
 import { StoryFooter } from "./footer"
 import { mermanLayoutsStory } from "./merman-layouts"
@@ -9,8 +9,8 @@ import { oneCellSpinnerStory } from "./one-cell-spinner"
 import { linkClicksStory } from "./link-clicks"
 import { highlightsStory } from "./highlights"
 import { todoStory } from "./todo"
-import { prefillStory } from "./prefill"
-import { egressStory } from "./egress"
+import { mediaStory } from "./media"
+import { jobsStory } from "./composer-jobs"
 
 /**
  * A story is a full-screen, fixture-driven simulation of a real production component. Stories own
@@ -30,8 +30,8 @@ const stories: Story[] = [
   linkClicksStory,
   highlightsStory,
   todoStory,
-  prefillStory,
-  egressStory,
+  mediaStory,
+  jobsStory,
 ]
 
 function Commands(props: { context: Plugin.Context }) {

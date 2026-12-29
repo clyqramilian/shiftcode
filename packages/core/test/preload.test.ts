@@ -15,14 +15,15 @@ describe("Core test environment", () => {
 
     expect(os.homedir()).toBe(home)
     expect(Global.Path.home).toBe(home)
-    expect(Global.Path.config).toBe(path.join(home, ".config", "shiftcode"))
-    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "shiftcode"))
-    expect(Global.Path.cache).toBe(path.join(home, ".cache", "shiftcode"))
-    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "shiftcode"))
+    expect(Global.Path.config).toBe(path.join(home, ".config", "opencode"))
+    expect(Global.Path.data).toBe(path.join(home, ".local", "share", "opencode"))
+    expect(Global.Path.cache).toBe(path.join(home, ".cache", "opencode"))
+    expect(Global.Path.state).toBe(path.join(home, ".local", "state", "opencode"))
     expect(os.tmpdir()).toBe(path.join(home, "tmp"))
     expect(process.env.OPENCODE_CONFIG_DIR).toBe(Global.Path.config)
     expect(process.env.OPENCODE_CONFIG).toBeUndefined()
     expect(process.env.OPENCODE_CONFIG_CONTENT).toBeUndefined()
+    expect(process.env.OPENCODE_FLAGS).toBeUndefined()
     expect(process.env.AWS_REGION).toBeUndefined()
     expect(process.env.GOOGLE_VERTEX_PROJECT).toBeUndefined()
     expect(process.env.NPM_CONFIG_REGISTRY).toBeUndefined()
@@ -37,12 +38,13 @@ describe("Core test environment", () => {
         "--preload",
         "./test/preload.ts",
         "-e",
-        'import { Global } from "@opencode/util/global"; console.log(JSON.stringify({ home: Global.Path.home, config: Global.Path.config, data: Global.Path.data, envHome: process.env.OPENCODE_TEST_HOME }))',
+        'import { Global } from "@opencode/util/global"; console.log(JSON.stringify({ home: Global.Path.home, config: Global.Path.config, data: Global.Path.data, envHome: process.env.OPENCODE_TEST_HOME, flags: process.env.OPENCODE_FLAGS }))',
       ],
       cwd: path.resolve(import.meta.dir, ".."),
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        OPENCODE_FLAGS: "-codemode_agents",
         ...(process.platform === "win32"
           ? { USERPROFILE: process.env.USERPROFILE, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP }
           : {}),
@@ -55,7 +57,8 @@ describe("Core test environment", () => {
     const result = JSON.parse(stdout.trim())
     expect(result.envHome).toBeDefined()
     expect(result.home).toBe(result.envHome)
-    expect(result.config).toBe(path.join(result.envHome, ".config", "shiftcode"))
-    expect(result.data).toBe(path.join(result.envHome, ".local", "share", "shiftcode"))
+    expect(result.config).toBe(path.join(result.envHome, ".config", "opencode"))
+    expect(result.data).toBe(path.join(result.envHome, ".local", "share", "opencode"))
+    expect(result.flags).toBeUndefined()
   })
 })

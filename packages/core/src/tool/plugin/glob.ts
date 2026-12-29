@@ -16,15 +16,15 @@ import { Permission } from "../../permission.js"
 export const name = "glob"
 
 export const Input = Schema.Struct({
-  pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern" }),
+  pattern: FileSystem.GlobInput.fields.pattern.annotate({ description: "Glob pattern to match files against" }),
   path: Schema.optionalKey(RelativePath).annotate({
-    description: "Directory (default: current)",
+    description: "Directory to search. Defaults to the current working directory.",
   }),
   hidden: FileSystem.GlobInput.fields.hidden.annotate({
-    description: "Include hidden files",
+    description: "Include hidden files and directories (default: false).",
   }),
   limit: FileSystem.GlobInput.fields.limit.annotate({
-    description: `Max results (default ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
+    description: `Maximum number of matching files to return (default: ${FileSystem.DEFAULT_SEARCH_LIMIT})`,
   }),
 })
 
@@ -61,8 +61,8 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const searchPath = input.path === "undefined" || input.path === "null" ? undefined : input.path
-              const target = yield* access.resolve({ path: searchPath ?? ".", kind: "directory" })
+              const searchPath = input.path ?? "."
+              const target = yield* access.resolve({ path: searchPath, kind: "directory" })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
@@ -70,18 +70,16 @@ export const Plugin = {
                 resources: [input.pattern],
                 save: ["*"],
                 metadata: {
-                  root: searchPath ?? ".",
-                  path: searchPath,
+                  root: searchPath,
+                  path: input.path,
                   hidden: input.hidden,
                   limit: input.limit,
                 },
                 ...Permission.invocation(context),
               })
-              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath ?? ".")
+              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
               if (type !== "directory")
-                return yield* Effect.fail(
-                  new ToolFailure({ message: `Search path is not a directory: ${searchPath ?? "."}` }),
-                )
+                return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.glob({

@@ -10,6 +10,23 @@ import { it } from "../../core/test/lib/effect"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
+it.live("keeps the managed service's tab layout and separates remote base paths", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const state = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-tab-state-" })
+    const local = "http://127.0.0.1:49374"
+    yield* fs.writeFileString(path.join(state, ServiceConfig.filename("dev")), JSON.stringify({ url: local, pid: 1 }))
+    yield* Effect.gen(function* () {
+      expect(yield* ServiceConfig.storageKey(local + "/", "dev")).toBeUndefined()
+      const first = yield* ServiceConfig.storageKey("https://EXAMPLE.com:443/first/", "dev")
+      expect(first).toBeDefined()
+      expect(yield* ServiceConfig.storageKey("https://example.com/first", "dev")).toBe(first)
+      expect(yield* ServiceConfig.storageKey("https://example.com/second", "dev")).not.toBe(first)
+      expect(yield* ServiceConfig.storageKey("http://127.0.0.1:5000", "dev")).toBeDefined()
+    }).pipe(Effect.provideService(Global.Service, Global.make({ state })))
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
+
 it.live("missing service.json returns an empty config and initializes cleanly on first write", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -82,7 +99,7 @@ it.live("corrupt or unreadable service.json fails cleanly and is never overwritt
 test("CLI refuses to overwrite an invalid service.json on serve --service while status and stop still work", async () => {
   await using root = await tmpdir()
   const file = path.join(root.path, "config", ServiceConfig.filename())
-  const registration = path.join(root.path, "state", "shiftcode", ServiceConfig.filename())
+  const registration = path.join(root.path, "state", "opencode", ServiceConfig.filename())
   const raw = '{"hostname":"127.0.0.1","port":"4096","password":"keep-me","env":{"KEEP":"1"}}\n'
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.mkdir(path.dirname(registration), { recursive: true })

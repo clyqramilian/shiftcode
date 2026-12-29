@@ -18,6 +18,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { Database } from "../src/database/database"
 import { Bus } from "../src/bus"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 
 // Config the host hands the vanilla instance explicitly must survive discovery: false.
 const hostConfig: LayerNode.Replacements = [
@@ -34,7 +35,7 @@ const hostConfig: LayerNode.Replacements = [
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LocationServiceMap.make(
+    const map = yield* makeLocationServiceMap(
       (ref: Location.Ref) => {
         const name = path.basename(ref.directory)
         return Instance.layer(ref, {
@@ -78,7 +79,7 @@ describe("Instance vanilla", () => {
             Effect.promise(async () => {
               const directory = path.join(dir.path, name)
               await fs.mkdir(directory)
-              await fs.writeFile(path.join(directory, "shiftcode.json"), "{}")
+              await fs.writeFile(path.join(directory, "opencode.json"), "{}")
               await fs.writeFile(path.join(directory, "AGENTS.md"), "planted instructions")
               return Location.Ref.make({ directory: AbsolutePath.make(directory) })
             })

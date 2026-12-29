@@ -11,9 +11,8 @@ import { ConfigCommandPlugin } from "@opencode/core/config/plugin/command"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigReferencePlugin } from "@opencode/core/config/plugin/reference"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
@@ -33,7 +32,7 @@ import { Credential } from "@opencode/core/credential"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { AppProcess } from "@opencode/util/process"
-import { Deferred, Effect, Layer, Schema } from "effect"
+import { Duration, Deferred, Effect, Layer, Schema } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AbsolutePath } from "@opencode/core/schema"
 import { waitUntil } from "../lib/eventually"
@@ -50,12 +49,11 @@ const it = testEffect(
   ),
 )
 const decode = Schema.decodeUnknownSync(Info)
-const document = path.join(import.meta.dir, "shiftcode.json")
+const document = path.join(import.meta.dir, "opencode.json")
 
 describe("config plugin reloads", () => {
   for (const input of [
     { root: ".agents", global: false },
-    { root: "home/.claude", global: true },
   ]) {
     it.live(`loads skills when ${input.root} appears after startup`, () =>
       Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
@@ -63,7 +61,7 @@ describe("config plugin reloads", () => {
           Effect.gen(function* () {
             const project = path.join(tmp.path, "project")
             const root = path.resolve(project, input.root)
-            const file = path.join(project, "shiftcode.json")
+            const file = path.join(project, "opencode.json")
             yield* Effect.promise(async () => {
               await fs.mkdir(path.join(project, "home"), { recursive: true })
               await fs.mkdir(path.join(project, "global"))
@@ -74,7 +72,7 @@ describe("config plugin reloads", () => {
               const plugins = yield* Plugin.Service
               const skills = yield* Skill.Service
               const host = yield* PluginHost.make(plugins, "test")
-              yield* ConfigCompatibilityPlugin.Plugin.effect(host)
+              yield* ConfigSkillPlugin.CompatibilityPlugin.effect(host)
               expect(yield* skills.list()).toEqual([])
 
               // Finish startup by observing an ordinary config reload before creating the root.
@@ -107,7 +105,7 @@ describe("config plugin reloads", () => {
             Effect.sync(() => {
               if (input.type === "entries" && input.target === tmp.path) {
                 // No event is emitted: only synchronous readiness can trigger the reload.
-                writeFileSync(path.join(tmp.path, "shiftcode.json"), JSON.stringify({ references: { docs: "./docs" } }))
+                writeFileSync(path.join(tmp.path, "opencode.json"), JSON.stringify({ references: { docs: "./docs" } }))
               }
               return { unsubscribe: () => Promise.resolve() }
             }),
@@ -128,7 +126,7 @@ describe("config plugin reloads", () => {
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
-          const root = path.join(tmp.path, ".shiftcode")
+          const root = path.join(tmp.path, ".opencode")
           const parent = yield* Deferred.make<(update: Watcher.Update) => void>()
           const starting = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
@@ -156,7 +154,7 @@ describe("config plugin reloads", () => {
             yield* Deferred.await(starting).pipe(Effect.timeout("2 seconds"))
             // No file event: the recursive native watch has not been acquired yet.
             yield* Effect.promise(() =>
-              fs.writeFile(path.join(root, "shiftcode.json"), JSON.stringify({ references: { docs: "./docs" } })),
+              fs.writeFile(path.join(root, "opencode.json"), JSON.stringify({ references: { docs: "./docs" } })),
             )
             yield* Deferred.succeed(release, undefined)
             yield* waitUntil(references.list().pipe(Effect.map((items) => items.some((item) => item.name === "docs"))))
@@ -168,9 +166,9 @@ describe("config plugin reloads", () => {
   )
 
   for (const input of [
-    { file: "shiftcode.json", empty: false },
-    { file: ".shiftcode/shiftcode.json", empty: false },
-    { file: "../.shiftcode/shiftcode.jsonc", empty: true },
+    { file: "opencode.json", empty: false },
+    { file: ".opencode/opencode.json", empty: false },
+    { file: "../.opencode/opencode.jsonc", empty: true },
   ]) {
     it.live(`loads references when ${input.file} is first created and keeps watching it`, () =>
       Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
@@ -215,7 +213,7 @@ describe("config plugin reloads", () => {
               )
 
               yield* Effect.promise(() =>
-                fs.rm(input.file.includes(".shiftcode/") ? path.dirname(target) : target, { recursive: true }),
+                fs.rm(input.file.includes(".opencode/") ? path.dirname(target) : target, { recursive: true }),
               )
               yield* waitUntil(references.list().pipe(Effect.map((items) => items.length === 0)))
               yield* Effect.promise(async () => {
@@ -257,11 +255,11 @@ describe("config plugin reloads", () => {
     }).pipe(
       Effect.provide(
         Config.testLayer([
-          referenceConfig("/config/first/shiftcode.json", {
+          referenceConfig("/config/first/opencode.json", {
             shared: "./shared",
             first: "./first",
           }),
-          referenceConfig("/config/second/shiftcode.json", {
+          referenceConfig("/config/second/opencode.json", {
             shared: "./shared",
             second: "./second",
           }),
@@ -396,7 +394,7 @@ describe("config plugin reloads", () => {
           yield* ConfigSkillPlugin.Plugin.effect(host)
           yield* ConfigPolicyPlugin.Plugin.effect(host)
           yield* ConfigReferencePlugin.Plugin.effect(host)
-          yield* ConfigWebSearchPlugin.Plugin.effect(host)
+          yield* ConfigObservers.websearch.effect(host)
           yield* ConfigProviderPlugin.Plugin.effect(host)
         }),
       )
@@ -484,7 +482,7 @@ describe("config plugin reloads", () => {
 
 function liveConfig(directory: string, native?: Watcher.NativeInterface, options: Config.Options = { global: false }) {
   return AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, Reference.node, Global.node, Location.node]), [
-    Config.node.replace(Config.configured(options)),
+    Config.node.replace(Config.configured({ ...options, debounce: Duration.millis(5) })),
     Location.node.replace(
       Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
     ),

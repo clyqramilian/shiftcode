@@ -1,3 +1,4 @@
+import { Product } from "@opencode/util/product"
 import { isRecord } from "./record"
 
 type ConfigIssue = { message: string; path: string[] }
@@ -24,7 +25,7 @@ export function cliErrorMessage(input: unknown): string | undefined {
     return [
       `Model not found: ${field(model, "providerID")}/${field(model, "modelID")}`,
       ...(suggestions.length ? ["Did you mean: " + suggestions.join(", ")] : []),
-      "Try: `shiftcode models` to list available models",
+      `Try: \`${Product.name} models\` to list available models`,
       "Or check your config (opencode.json) provider/model names",
     ].join("\n")
   }

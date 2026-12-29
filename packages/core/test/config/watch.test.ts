@@ -6,9 +6,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 
 const project = path.resolve("watch-plan-project")
-const root = AbsolutePath.make(path.join(project, ".shiftcode"))
+const root = AbsolutePath.make(path.join(project, ".opencode"))
 const sources: ConfigDiscovery.Sources = {
-  direct: ["shiftcode.json", "shiftcode.jsonc"].map((name) => AbsolutePath.make(path.join(project, name))),
+  direct: ["opencode.json", "opencode.jsonc"].map((name) => AbsolutePath.make(path.join(project, name))),
   project: [{ path: root, present: false }],
   claude: [AbsolutePath.make(path.join(project, ".claude"))],
   agents: [AbsolutePath.make(path.join(project, ".agents"))],
@@ -18,7 +18,7 @@ describe("ConfigWatch.plan", () => {
   test("groups missing candidates and keeps parent watches when roots appear", () => {
     const missing = ConfigWatch.plan(sources)
     expect(Array.from(missing.values())).toEqual([
-      { path: project, type: "entries", names: [".agents", ".claude", ".shiftcode", "shiftcode.json", "shiftcode.jsonc"] },
+      { path: project, type: "entries", names: [".agents", ".claude", ".opencode", "opencode.json", "opencode.jsonc"] },
     ])
     const system = AbsolutePath.make(path.join(project, "system-opencode"))
     const present = ConfigWatch.plan({
@@ -32,7 +32,7 @@ describe("ConfigWatch.plan", () => {
       {
         path: project,
         type: "entries",
-        names: [".agents", ".claude", ".shiftcode", "shiftcode.json", "shiftcode.jsonc", "system-opencode"],
+        names: [".agents", ".claude", ".opencode", "opencode.json", "opencode.jsonc", "system-opencode"],
       },
     ])
   })
@@ -49,5 +49,17 @@ describe("ConfigWatch.plan", () => {
         ConfigWatch.plan({ ...sources, explicit: AbsolutePath.make(path.join(directory, "custom.json")) }).values(),
       ),
     ).toContainEqual({ path: directory, type: "entries", names: ["custom.json"] })
+  })
+
+  test("watches the parent of an external symlink target", () => {
+    const global = AbsolutePath.make(path.resolve("watch-plan-global"))
+    const dotfiles = path.resolve("watch-plan-dotfiles")
+    const present = { ...sources, global }
+    expect(ConfigWatch.plan(present, [path.join(global, "shared.json")])).toEqual(ConfigWatch.plan(present))
+    expect(Array.from(ConfigWatch.plan(present, [path.join(dotfiles, "opencode.json")]).values())).toContainEqual({
+      path: dotfiles,
+      type: "entries",
+      names: ["opencode.json"],
+    })
   })
 })

@@ -19,6 +19,25 @@ const it = testEffect(
 )
 
 describe("Ripgrep", () => {
+  describe.skipIf(process.platform === "win32")("POSIX filenames", () => {
+    it.live("preserves leading and embedded backslashes in search results", () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const file = RelativePath.make("\\actual\\name.txt")
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, file), "needle\n"))
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, pattern: "*.txt", limit: 10 }
+        const files = yield* ripgrep.glob(input)
+        const entries = yield* ripgrep.find(input)
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle" })
+        expect(files.map((item) => item.path)).toEqual([file])
+        expect(entries.map((item) => item.path)).toEqual([file])
+        expect(matches.map((item) => item.entry.path)).toEqual([file])
+      }),
+    )
+  })
+
   // Creating a file symlink can require elevated privileges on Windows.
   describe.skipIf(process.platform === "win32")("partial results", () => {
     it.live("keeps matching files when an ignore glob is malformed and a symlink is broken", () =>
@@ -91,6 +110,33 @@ describe("Ripgrep", () => {
     ),
   )
 
+  it.live("matches globs that start with ./", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(path.join(tmp.path, "root.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "src", "a.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "other", "b.ts"), "needle\n"),
+          ]),
+        )
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, limit: 20 }
+        const paths = (items: ReadonlyArray<{ path: string }>) => items.map((item) => item.path).sort()
+
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./src/**/*.ts" }))).toEqual(["src/a.ts"])
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle", include: "./src/**/*.ts" })
+        expect(paths(matches.map((item) => item.entry))).toEqual(["src/a.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./*.ts" }))).toEqual(["root.ts"])
+        expect(paths(yield* ripgrep.find({ ...input, pattern: "*", exclude: ["./src/**"] }))).toEqual([
+          "other/b.ts",
+          "root.ts",
+        ])
+      }),
+    ),
+  )
+
   it.live("greps lines that are not valid UTF-8", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -132,15 +178,15 @@ describe("Ripgrep", () => {
   it.live("never includes git metadata", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".shiftcode")))
-        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, ".shiftcode", "config"), "needle\n"))
+        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".opencode")))
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, ".opencode", "config"), "needle\n"))
         yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".git")))
         yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, ".git", "config"), "needle\n"))
         const environment = yield* Environment.Service
         const ripgrep = yield* Ripgrep.Service
 
         const files = yield* ripgrep.find({ environment, cwd: tmp.path, pattern: "**/*", limit: 10 })
-        expect(files.map((item) => item.path)).toContain(RelativePath.make(".shiftcode/config"))
+        expect(files.map((item) => item.path)).toContain(RelativePath.make(".opencode/config"))
         expect(files.map((item) => item.path)).not.toContain(RelativePath.make(".git/config"))
 
         const observed: string[] = []
@@ -160,7 +206,7 @@ describe("Ripgrep", () => {
           include: "config",
           limit: 10,
         })
-        expect(matches.map((item) => item.entry.path)).toContain(RelativePath.make(".shiftcode/config"))
+        expect(matches.map((item) => item.entry.path)).toContain(RelativePath.make(".opencode/config"))
         expect(matches.map((item) => item.entry.path)).not.toContain(RelativePath.make(".git/config"))
       }),
     ),

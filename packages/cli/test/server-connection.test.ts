@@ -163,6 +163,32 @@ test("global --server and --standalone flags parse in any position for server-co
   await runArgs(["session", "--standalone", "list"])
   expect(captured).toEqual([{ path: "opencode session list", server: undefined, standalone: true }])
 
+  const inferred = [
+    ["example.com", "https://example.com"],
+    ["example.com:8443/base", "https://example.com:8443/base"],
+    ["localhost:4096", "http://localhost:4096"],
+    ["127.0.0.1:4096", "http://127.0.0.1:4096"],
+    ["[::1]:4096", "http://[::1]:4096"],
+    ["http://example.com", "http://example.com"],
+  ]
+  for (const [server, expected] of inferred) {
+    captured.length = 0
+    await runArgs(["--server", server, "session", "list"])
+    expect(captured).toEqual([{ path: "opencode session list", server: expected, standalone: false }])
+  }
+
+  for (const server of ["ftp://example.com", "exa mple.com"]) {
+    captured.length = 0
+    await expect(runArgs(["--server", server, "session", "list"])).rejects.toMatchObject({
+      errors: [
+        {
+          message: `Invalid value for flag --server: "${server}". Expected an http(s) server URL or a host such as example.com`,
+        },
+      ],
+    })
+    expect(captured).toEqual([])
+  }
+
   await expect(runArgs(["plugin", "add", "some-plugin", "--server", url])).rejects.toThrow()
   await expect(runArgs(["plugin", "remove", "some-plugin", "--server", url])).rejects.toThrow()
   await expect(runArgs(["mcp", "add", "my-mcp", "--url", "https://example.com/mcp", "--server", url])).rejects.toThrow()
@@ -202,7 +228,7 @@ test("local config commands do not start or require a server", async () => {
     ])
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(stdout).toContain('MCP server "demo" added')
-    const config = await Bun.file(path.join(root, "config", "shiftcode.json")).json()
+    const config = await Bun.file(path.join(root, "config", "opencode.json")).json()
     expect(config).toMatchObject({
       mcp: {
         servers: {
@@ -210,7 +236,7 @@ test("local config commands do not start or require a server", async () => {
         },
       },
     })
-    expect(await Bun.file(path.join(root, "state", "shiftcode", ServiceConfig.filename())).exists()).toBe(false)
+    expect(await Bun.file(path.join(root, "state", "opencode", ServiceConfig.filename())).exists()).toBe(false)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

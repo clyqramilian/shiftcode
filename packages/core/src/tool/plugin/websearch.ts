@@ -6,15 +6,9 @@ import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
-import { Egress } from "../../egress.js"
 import { Permission } from "../../permission.js"
 import { WebSearch } from "../../websearch.js"
 import { WebSearchMcp } from "../../plugin/websearch/mcp.js"
-import { WebSearchExa } from "../../plugin/websearch/exa.js"
-import { WebSearchFirecrawl } from "../../plugin/websearch/firecrawl.js"
-import { WebSearchParallel } from "../../plugin/websearch/parallel.js"
-import { WebSearchTavily } from "../../plugin/websearch/tavily.js"
-import { WebSearchTinyFish } from "../../plugin/websearch/tinyfish.js"
 
 export const name = "websearch"
 export const NO_RESULTS = "No search results found. Please try a different query."
@@ -23,15 +17,8 @@ const httpErrors = new Map([
   [429, "Web search rate limited (HTTP 429)"],
   [401, "Web search authentication failed (HTTP 401)"],
 ])
-
-// shiftcode: where the built-in providers send the query, for the egress ledger.
-const endpoints: Record<string, string> = {
-  exa: WebSearchExa.endpoint,
-  firecrawl: WebSearchFirecrawl.endpoint,
-  parallel: WebSearchParallel.endpoint,
-  tavily: WebSearchTavily.endpoint,
-  tinyfish: WebSearchTinyFish.endpoint,
-}
+const hostedPaymentRequired =
+  "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider."
 
 export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
 
@@ -56,14 +43,15 @@ export const Plugin = {
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
     const flags = yield* Flag.Service
-    const egress = yield* Egress.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
           // Pinned so quick questions call it without searching the catalog first.
-          options: flags.current().full_codemode.enabled ? { codemode: { pinned: true } } : { codemode: false },
+          options: flags.current().full_codemode.enabled
+            ? { codemode: { pinned: true, idempotent: true } }
+            : { codemode: false },
           description,
           input: Input,
           output: Output,
@@ -81,20 +69,7 @@ export const Plugin = {
                   { ...input, providerID },
                   {
                     sessionID: context.sessionID,
-                    onProvider: (provider) =>
-                      Effect.gen(function* () {
-                        // Other providers are plugins with no known address; a search service is never local.
-                        yield* egress.record({
-                          sessionID: context.sessionID,
-                          purpose: "websearch",
-                          detail: provider.name,
-                          tokens: Egress.estimateTokens(input.query),
-                          ...(endpoints[provider.id]
-                            ? { destination: endpoints[provider.id] }
-                            : { destination: provider.id, scope: "external" as const }),
-                        })
-                        yield* context.progress({ provider: provider.id })
-                      }),
+                    onProvider: (provider) => context.progress({ provider: provider.id }),
                   },
                 )
               const result = yield* search().pipe(
@@ -200,6 +175,16 @@ export const Plugin = {
               return { output, content, metadata: { provider: result.providerID } }
             }).pipe(
               Effect.mapError((error) => {
+                if (Schema.is(WebSearch.ProviderRequiredError)(error))
+                  return new ToolFailure({
+                    message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+                    error,
+                  })
+                if (Schema.is(WebSearch.DisabledError)(error))
+                  return new ToolFailure({
+                    message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
+                    error,
+                  })
                 const fallback = `Unable to search the web for ${input.query}`
                 if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
                 const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
@@ -208,7 +193,9 @@ export const Plugin = {
                     ? `Web search failed: ${error.cause.message}`
                     : status === undefined
                       ? fallback
-                      : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
+                      : status === 402 && error.providerID === "opencode"
+                        ? hostedPaymentRequired
+                        : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
                   error,
                   metadata: { provider: error.providerID },
                 })

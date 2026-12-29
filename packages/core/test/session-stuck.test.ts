@@ -240,7 +240,7 @@ describe("stuck detector", () => {
     expect(verdict?.signal).toMatchObject({ kind: "idle", count: 12 })
   })
 
-  test("a nudge restarts the count, and the loop going on at half the threshold escalates", () => {
+  test("a nudge restarts the count, and the loop going on at half the threshold tells the model to stop", () => {
     const before = [
       user("Fix the failing sum test"),
       step([shell("bun test", 1, failure(12))]),
@@ -256,16 +256,16 @@ describe("stuck detector", () => {
       step([edited("src/sum.ts")], ["src/sum.ts"]),
       step([shell("bun test", 1, failure(10))]),
     ])
-    expect(verdict).toMatchObject({ level: "escalate", signal: { kind: "command_failure", count: 2 } })
+    expect(verdict).toMatchObject({ level: "stop", signal: { kind: "command_failure", count: 2 } })
   })
 
-  test("after the user lets it continue, the full thresholds apply again", () => {
+  test("after it was told to stop, the full thresholds apply again", () => {
     const answered = [
       user("Fix it"),
       ...Array.from({ length: 3 }, () => step([shell("bun test", 1, failure(12))])),
       note("nudge"),
       ...Array.from({ length: 2 }, () => step([shell("bun test", 1, failure(12))])),
-      note("continue"),
+      note("stop"),
     ]
     expect(SessionStuck.detect([...answered, step([shell("bun test", 1, failure(12))])])).toBeUndefined()
     expect(
@@ -302,23 +302,10 @@ describe("stuck detector", () => {
     expect(SessionStuck.normalize("Received: 4")).not.toBe(SessionStuck.normalize("Received: 5"))
   })
 
-  test("the brief carries the goal, what was tried, the failing output and the files", () => {
-    const messages = [
-      user("Fix the failing sum test in src/sum.ts"),
-      step([read("src/sum.ts")]),
-      step([shell("bun test", 1, failure(12))]),
-      step([edited("src/sum.ts")], ["src/sum.ts"]),
-      step([shell("bun test", 1, failure(12))]),
-      step([shell("bun test", 1, failure(12))]),
-    ]
+  test("both notes name what repeats", () => {
+    const messages = [user("Fix it"), ...Array.from({ length: 3 }, () => step([shell("bun test", 1, failure(12))]))]
     const verdict = SessionStuck.detect(messages)!
-    const brief = SessionStuck.brief(messages, verdict.signal)
-    expect(brief).toContain("## Goal\nFix the failing sum test in src/sum.ts")
-    expect(brief).toContain("`bun test` failed 3 times in a row with the same output")
-    expect(brief).toContain("- shell `bun test` → exit 1")
-    expect(brief).toContain("- edit src/sum.ts → ok")
-    expect(brief).toContain("Received: 4")
-    expect(brief).toContain("## Files involved\n- src/sum.ts")
     expect(SessionStuck.nudge(verdict.signal)).toContain("You've run `bun test` 3 times with the same failure")
+    expect(SessionStuck.stop(verdict.signal)).toContain("`bun test` failed 3 times in a row with the same output")
   })
 })
