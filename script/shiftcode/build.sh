@@ -14,7 +14,10 @@ case "$app" in
   shiftcode | shiftcode-*) ;;
   *) echo "The name must be shiftcode or start with shiftcode-" >&2; exit 2 ;;
 esac
-version=${SHIFTCODE_VERSION:-$(cat "$root/script/shiftcode/VERSION")}
+# OpenCode's version first: clients and plugins check it to know which API they are talking to. ShiftCode's own follows
+# as build metadata, which version comparisons ignore.
+upstream=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$root/packages/cli/package.json" | head -1)
+version="$upstream+shiftcode.${SHIFTCODE_VERSION:-$(cat "$root/script/shiftcode/VERSION")}"
 
 cd "$root"
 [ -d node_modules ] || bun install --frozen-lockfile
