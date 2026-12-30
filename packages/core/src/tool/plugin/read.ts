@@ -67,6 +67,7 @@ export const Plugin = {
           execute: (input, context) => {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
+              const pageBytes = context.codemode ? undefined : yield* ReadToolFileSystem.PageBytes
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
@@ -116,6 +117,7 @@ export const Plugin = {
                     offset: input.offset,
                     limit: input.limit,
                   },
+                  pageBytes,
                 ).pipe(
                   Effect.catchIf(
                     (error) => error instanceof Environment.NotFound,
@@ -126,10 +128,13 @@ export const Plugin = {
               }
 
               const read = (target: FileAccess.Target) =>
-                ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, {
-                  offset: input.offset,
-                  limit: input.limit,
-                })
+                ReadToolFileSystem.read(
+                  target.environment.files,
+                  target.absolute,
+                  target.resource,
+                  { offset: input.offset, limit: input.limit },
+                  pageBytes,
+                )
 
               const requested = yield* access.authorizeRead(input.path, context)
               const result = yield* read(requested).pipe(

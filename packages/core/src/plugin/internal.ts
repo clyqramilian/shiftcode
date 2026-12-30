@@ -141,6 +141,7 @@ import { OptimizePlugin } from "./optimize.js"
 import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { ShiftCodePlugin } from "./shiftcode.js"
+import { ShiftCodeServed } from "./shiftcode-served.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
@@ -252,6 +253,9 @@ const pre = [
   VcsHgPlugin.Plugin,
   ModelsDevPlugin,
   ...ProviderPlugins,
+  // shiftcode: before config, so settings for these providers apply on top.
+  ShiftCodeServed.Port8080,
+  ShiftCodeServed.Port8000,
   ...WebSearchPlugins,
   PatchTool.Plugin,
   ...OptimizePlugin.Plugins,
@@ -311,6 +315,7 @@ const post = [
   ConfigProviderPlugin.Plugin,
   // shiftcode: after config, so what the user configured is known.
   ShiftCodePlugin.LocalServers,
+  ShiftCodeServed.Limits,
   // After config's plugin, so the providers it discovers for already carry their configured settings and headers.
   GatewayDiscoveryPlugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.

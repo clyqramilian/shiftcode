@@ -2,10 +2,13 @@ import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { OpenCode, type SessionMessageAssistantTool } from "@opencode/client/promise"
 import { FSUtil } from "@opencode/util/fs-util"
 import { noTimeoutFetch } from "@opencode/util/no-timeout-fetch"
+import { Product } from "@opencode/util/product"
+import { Effect } from "effect"
 import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import path from "node:path"
 import { readStdin, readStdinIfReady } from "../util/io"
+import { settleModel } from "../services/plugin-startup"
 import { ServerConnection } from "../services/server-connection"
 import { createWorktreeLocation, parseSessionTargetModel, resolveSessionTarget } from "../session-target"
 import { toolInlineInfo } from "@opencode/tui/mini/tool"
@@ -109,6 +112,19 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     prepare: async (next) => {
       if (explicit?.variant && !next.model)
         throw new RunTargetError("Cannot select a variant before selecting a model", next.session?.id)
+      // shiftcode: the server answers with what is loaded now, so the first run after a start waits here.
+      if (Product.shiftcode) {
+        const notice = await Effect.runPromise(
+          settleModel(client, {
+            directory: next.location.directory,
+            selected: next.model,
+            agent: next.agent,
+            resumed: next.session !== undefined,
+          }),
+          { signal },
+        ).catch(() => undefined) // Only an abort fails it, and the prompt handles that.
+        if (notice) UI.println(UI.Style.TEXT_WARNING_BOLD + "!", UI.Style.TEXT_NORMAL + notice)
+      }
       return { model: next.model, agent: next.agent }
     },
   }).catch((error) => {

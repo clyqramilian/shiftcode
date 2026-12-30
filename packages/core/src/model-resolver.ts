@@ -714,7 +714,7 @@ export const layer = Layer.effect(
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
       const model = yield* models.default()
       if (model && hasPackage(model)) return model
-      return (yield* models.available()).find((model) => hasPackage(model) && Model.automatic(model))
+      return Model.automatic((yield* models.available()).filter(hasPackage))
     })
     return Service.of({
       resolve: Effect.fn("ModelResolver.resolve")(function* (requested) {

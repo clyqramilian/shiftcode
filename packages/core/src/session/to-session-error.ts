@@ -1,4 +1,5 @@
 import { AIError, ToolFailure, type FinishReason } from "@opencode/ai/effect"
+import { Product } from "@opencode/util/product"
 import { Tool } from "@opencode/schema/tool"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
@@ -55,7 +56,7 @@ export class ToolFailureWithNote extends ToolFailure {
   }
 }
 
-export function toSessionError(cause: unknown): SessionError.Error {
+export function toSessionError(cause: unknown, shiftcode = Product.shiftcode): SessionError.Error {
   if (cause instanceof ToolFailureWithNote) return cause.sessionError
   if (cause instanceof AIError) {
     // ChatGPT's usage limit arrives in HTTP and stream errors alike, whatever their reason, so its code decides the type.
@@ -84,6 +85,12 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("BudgetLimitError")) return budgetLimit(reason)
       if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
     }
+    // shiftcode: the usual reason a local model doesn't answer is that its server isn't running.
+    if (shiftcode && reason._tag === "Network" && reason.url && ModelRetry.localFailure(cause) === "refused")
+      return {
+        ...providerError("provider.transport", reason),
+        message: `Nothing is listening at ${new URL(reason.url).origin}. Start the server or fix baseURL.`,
+      }
     if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
     return providerError(legacyNames(reason).type, reason)
   }

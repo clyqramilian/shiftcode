@@ -75,6 +75,8 @@ export interface StepRecord {
   readonly outputStarted: boolean
   /** The model produced non-whitespace text or at least one tool call in this step. */
   readonly hasVisibleOutput: boolean
+  /** shiftcode: what a step without tool calls ended with: its last text, or its last reasoning when it had no text. */
+  readonly written?: string
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -137,6 +139,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let providerFailed = false
   let outputStarted = false
   let hasText = false
+  let lastText = ""
+  let lastReasoning = ""
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -266,12 +270,14 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const contentFragments = (
     name: string,
     events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning,
+    ended: (value: string) => void,
     published?: (value: string) => void,
   ) =>
     fragments(
       name,
       (_id, value, ordinal, native) =>
         Effect.gen(function* () {
+          ended(value)
           yield* bus.publish(events.Ended, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
@@ -292,8 +298,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         }),
       true,
     )
-  const text = contentFragments("text", SessionEvent.Text, (value) => LiveText.append(assistantMessageID, value))
-  const reasoning = contentFragments("reasoning", SessionEvent.Reasoning)
+  const text = contentFragments(
+    "text",
+    SessionEvent.Text,
+    (value) => {
+      lastText = value
+    },
+    (value) => LiveText.append(assistantMessageID, value),
+  )
+  const reasoning = contentFragments("reasoning", SessionEvent.Reasoning, (value) => {
+    lastReasoning = value
+  })
   const toolInput = fragments("tool input", (id, value) =>
     Effect.gen(function* () {
       const tool = tools.get(id)
@@ -671,6 +686,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     record: (): StepRecord => ({
       outputStarted,
       hasVisibleOutput: hasText || tools.size > 0,
+      written: tools.size > 0 ? undefined : hasText ? lastText : lastReasoning,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,

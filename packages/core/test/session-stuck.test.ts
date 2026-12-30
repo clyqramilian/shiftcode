@@ -11,12 +11,12 @@ const at = DateTime.makeUnsafe(0)
 const user = (text: string) =>
   SessionMessage.User.make({ id: SessionMessage.ID.create(), type: "user", text, time: { created: at } })
 
-const note = (mark: SessionStuck.Mark) =>
+const note = (mark: SessionStuck.Mark, kind: SessionStuck.Kind = "command_failure", subject = "bun test") =>
   SessionMessage.Synthetic.make({
     id: SessionMessage.ID.create(),
     type: "synthetic",
     text: "note",
-    metadata: SessionStuck.metadata(mark),
+    metadata: SessionStuck.metadata(mark, { kind, subject }),
     time: { created: at },
   })
 
@@ -342,6 +342,200 @@ describe("stuck detector", () => {
     ).toBeUndefined()
   })
 
+  test("other harnesses' tool and argument names count like the built-in ones", () => {
+    const loop = (call: Tool) => [
+      user("Fix it"),
+      ...Array.from({ length: 3 }, () => [step([call]), step([edited("src/sum.ts")], ["src/sum.ts"])]).flat(),
+    ]
+    for (const [name, input] of [
+      ["bash", { command: "bun test" }],
+      ["shell", { cmd: "bun test" }],
+      ["run_shell_command", { command: "bun test" }],
+    ] as const)
+      expect(
+        SessionStuck.detect(loop(completed(name, input, failure(12), { exit: 1 })))?.signal,
+        JSON.stringify([name, input]),
+      ).toMatchObject({ kind: "command_failure", subject: "bun test" })
+
+    const misses = ["file_path", "path", "target_file"].map((key, index) =>
+      step([
+        failed(
+          index === 0 ? "str_replace" : "edit",
+          { [key]: "a.ts", old_string: `x${index}`, new_string: "y" },
+          "Could not find oldString in a.ts.",
+        ),
+      ]),
+    )
+    expect(SessionStuck.detect([user("Edit"), ...misses])?.signal).toMatchObject({ kind: "edit_miss", subject: "a.ts" })
+
+    // A successful edit under another name is still an edit.
+    expect(
+      SessionStuck.detect([
+        user("Edit"),
+        ...misses.slice(1),
+        step([completed("Edit", { file_path: "a.ts", old_string: "a", new_string: "b" }, "Edited a.ts")]),
+        misses[0]!,
+      ]),
+    ).toBeUndefined()
+
+    // `bash` that works is not work done elsewhere, as an MCP tool's success is.
+    const flailing = Array.from({ length: 12 }, (_, index) =>
+      step([completed("bash", { command: `python t.py ${index}` }, `Traceback ${index}`, { exit: index % 2 })]),
+    )
+    expect(SessionStuck.detect([user("Run it"), ...flailing])?.signal.kind).toBe("idle")
+  })
+
+  test("a model that got past a nudge is not told to stop for something else", () => {
+    const status = () => step([shell("git status --short", 0, " M src/sum.ts")])
+    const recovered = [
+      user("Change sum to subtract"),
+      ...Array.from({ length: 3 }, (_, index) => step([missed("src/sum.ts", `try ${index}`)])),
+      note("nudge", "edit_miss", "src/sum.ts"),
+      ...Array.from({ length: 10 }, (_, index) => step([edited(`src/file${index}.ts`)], [`src/file${index}.ts`])),
+      status(),
+      status(),
+    ]
+    expect(SessionStuck.detect(recovered)).toBeUndefined()
+    // It gets the same patience as any other loop.
+    expect(SessionStuck.detect([...recovered, status()])).toMatchObject({ level: "nudge", signal: { kind: "repeat" } })
+  })
+
+  test("a nudge expires once the model got past it", () => {
+    const nudged = [
+      user("Fix the failing sum test"),
+      ...Array.from({ length: 3 }, () => step([shell("bun test", 1, failure(12))])),
+      note("nudge"),
+    ]
+    const fix = step([edited("src/sum.ts")], ["src/sum.ts"])
+    const run = (received: number) => step([shell("bun test", 1, failure(9, received))])
+    expect(SessionStuck.detect([...nudged, fix, step([shell("bun test", 0, passing)]), fix, run(4), fix, run(4)])).toBe(
+      undefined,
+    )
+    // The failure it was told about is gone, and a new one came back once.
+    expect(SessionStuck.detect([...nudged, fix, run(7), fix, run(7)])).toBeUndefined()
+
+    const missing = [
+      user("Change sum"),
+      ...Array.from({ length: 3 }, (_, index) => step([missed("src/sum.ts", `try ${index}`)])),
+      note("nudge", "edit_miss", "src/sum.ts"),
+    ]
+    const twice = [step([missed("src/sum.ts", "c")]), step([missed("src/sum.ts", "d")])]
+    expect(SessionStuck.detect([...missing, fix, ...twice])).toBeUndefined()
+    expect(SessionStuck.detect([...missing, ...twice])?.level).toBe("stop")
+  })
+
+  test("a loop that goes on after a nudge about another one still ends in a stop", () => {
+    const messages = [
+      user("Change sum"),
+      ...Array.from({ length: 3 }, (_, index) => step([missed("src/sum.ts", `try ${index}`)])),
+      note("nudge", "edit_miss", "src/sum.ts"),
+      ...Array.from({ length: 3 }, () => step([read("src/config.ts")])),
+      note("nudge", "repeat", "read src/config.ts"),
+      step([missed("src/sum.ts", "a")]),
+      step([missed("src/sum.ts", "b")]),
+    ]
+    expect(SessionStuck.detect(messages)).toMatchObject({ level: "stop", signal: { kind: "edit_miss" } })
+  })
+
+  test("edits that fail for another reason are not told that oldString did not match", () => {
+    for (const message of [
+      "Found 4 matches for oldString in a.ts, but expected exactly one. Add more surrounding context.",
+      "No changes to apply to a.ts: oldString and newString are identical.",
+      'Invalid arguments for tool "edit":\n- oldString: Missing key',
+    ]) {
+      const verdict = SessionStuck.detect([
+        user("Edit"),
+        ...Array.from({ length: 3 }, (_, index) =>
+          step([failed("edit", { path: "a.ts", oldString: `x${index}`, newString: "y" }, message)]),
+        ),
+      ])
+      expect(verdict?.signal).toMatchObject({ kind: "edit_failure", count: 3, subject: "a.ts" })
+      expect(SessionStuck.nudge(verdict!.signal)).toContain(message.replaceAll("\n", " "))
+      expect(SessionStuck.nudge(verdict!.signal)).not.toContain("did not match")
+    }
+  })
+
+  // One fix attempt per output: change a file, then run the tests.
+  const attempts = (outputs: ReadonlyArray<string>) =>
+    outputs.flatMap((output) => [
+      step([edited("src/sum.ts")], ["src/sum.ts"]),
+      step([shell("bun test", output === passing ? 0 : 1, output)]),
+    ])
+  const verdicts = (messages: ReadonlyArray<SessionMessage.Info>) =>
+    messages.map((_, index) => SessionStuck.detect(messages.slice(0, index + 1)))
+
+  test("a poll that starts with a sleep is not a loop, whether it says not yet or fails", () => {
+    for (const [exit, output] of [
+      [0, '{"status":"in_progress"}'],
+      [7, "curl: (7) Failed to connect"],
+    ] as const) {
+      const poll = () => step([shell("sleep 60; gh run view 1 --json status", exit, output)])
+      expect(SessionStuck.detect([user("Wait for CI"), ...Array.from({ length: 11 }, poll)])).toBeUndefined()
+    }
+    // A server that never comes up still ends it.
+    expect(
+      SessionStuck.detect([
+        user("Wait"),
+        ...Array.from({ length: 12 }, () => step([shell("sleep 5 && curl -f localhost", 7, "refused")])),
+      ])?.signal.kind,
+    ).toBe("idle")
+  })
+
+  test("the same Vitest failure is recognized although it prints the time", () => {
+    const vitest = (second: number) =>
+      step([
+        shell(
+          "npx vitest run",
+          1,
+          ` FAIL  src/sum.test.ts > adds\n      Tests  1 failed (1)\n   Start at  14:22:${second}\n   Duration  ${second}ms`,
+        ),
+      ])
+    expect(SessionStuck.detect([user("Fix it"), vitest(31), vitest(40), vitest(55)])?.signal).toMatchObject({
+      kind: "command_failure",
+      count: 3,
+    })
+  })
+
+  test("fix attempts that go back and forth between failures nudge, then stop", () => {
+    const outputs = Array.from({ length: 10 }, (_, index) => failure(index, index % 2 ? 4 : 5))
+    const first = verdicts([user("Fix it"), ...attempts(outputs)]).findIndex((verdict) => verdict !== undefined)
+    const messages = [user("Fix it"), ...attempts(outputs)].slice(0, first + 1)
+    const verdict = SessionStuck.detect(messages)
+    expect(verdict).toMatchObject({
+      level: "nudge",
+      signal: { kind: "command_attempts", count: 6, subject: "bun test" },
+    })
+    expect(
+      SessionStuck.detect([
+        ...messages,
+        note("nudge", verdict!.signal.kind, verdict!.signal.subject),
+        ...attempts(outputs.slice(0, 5)),
+      ])?.level,
+    ).toBe("stop")
+  })
+
+  test("fix attempts that make progress do not trigger", () => {
+    const silent = (outputs: ReadonlyArray<string>) =>
+      expect(verdicts([user("Fix it"), ...attempts(outputs)]).filter((verdict) => verdict !== undefined)).toEqual([])
+    const summary = (failed: number, passed = 0, detail = "") => `${detail}\n ${passed} pass\n ${failed} fail`
+
+    // Fewer failing tests, at two or three attempts each.
+    silent([12, 12, 11, 9, 9, 8, 7, 7, 6, 5, 5, 4, 3, 3, 2, 1].map((failed) => summary(failed)))
+    // Each count comes back once, as when a change breaks something and the next one repairs it.
+    silent([9, 8, 9, 7, 8, 6, 7, 5, 6, 4, 5, 3, 4, 2, 3, 1].map((failed) => summary(failed)))
+    // A runner that stops at the first failure, which moves on every other run.
+    silent(Array.from({ length: 16 }, (_, index) => summary(1, Math.floor(index / 2), `case ${index >> 1}`)))
+    // A script that gets a little further each time, with nothing to count.
+    silent(Array.from({ length: 20 }, (_, index) => `Traceback: NameError in step_${index}`))
+    // A compiler that stops at its first error, and one that gets further once the file parses.
+    silent(Array.from({ length: 40 }, (_, index) => `error[E0${index}]\ncould not compile due to 1 previous error`))
+    silent([1, ...Array.from({ length: 30 }, (_, index) => 40 - index)].map((count) => `Found ${count} errors.`))
+    // Every fix takes two tries, and some bring an earlier failure back.
+    silent(Array.from({ length: 40 }, (_, index) => `error in step ${index % 7 === 6 ? 0 : index >> 1}`))
+    // Test-driven work, where every other run passes.
+    silent(Array.from({ length: 20 }, (_, index) => (index % 2 ? passing : failure(index, index))))
+  })
+
   test("thresholds are configurable", () => {
     const messages = [user("Fix it"), ...Array.from({ length: 3 }, () => step([shell("bun test", 1, failure(12))]))]
     expect(SessionStuck.detect(messages, { ...SessionStuck.DEFAULTS, command_failures: 4, repeat: 4 })).toBeUndefined()
@@ -354,6 +548,8 @@ describe("stuck detector", () => {
     expect(
       SessionStuck.normalize("\u001b[31m(fail) adds [1.23ms]\u001b[0m in 0.5s at 2026-12-01T10:00:00Z 0xdeadbeef"),
     ).toBe(SessionStuck.normalize("(fail) adds [9.87ms] in 1.2s at 2026-12-01T11:30:05.123Z 0x1"))
+    expect(SessionStuck.normalize("Start at 9:05:01 PM")).toBe(SessionStuck.normalize("Start at 11:15:59 AM"))
+    expect(SessionStuck.normalize("a.ts:12:34:56")).toBe("a.ts:12:34:56")
     expect(SessionStuck.normalize("Received: 4")).not.toBe(SessionStuck.normalize("Received: 5"))
   })
 

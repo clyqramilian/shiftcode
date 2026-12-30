@@ -338,6 +338,12 @@ export interface Compatibility {
   readonly requireAssistantContent?: boolean
   readonly zaiToolStream?: boolean
   readonly requireSignature?: boolean
+  /**
+   * shiftcode: OpenAI Chat: the server may leave the model's output unparsed. Sends `tool_choice: "auto"` with tools,
+   * takes a leading `<think>` block as reasoning, and gives a call that repeats another's ID its own. The session runner
+   * answers a tool call written as text.
+   */
+  readonly unparsedOutput?: boolean
 }
 
 /**

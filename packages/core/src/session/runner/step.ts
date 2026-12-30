@@ -13,6 +13,7 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
+import { TextToolCall } from "../text-tool-call.js"
 import { legacyNames, toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
@@ -33,6 +34,8 @@ export type Outcome = Data.TaggedEnum<{
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
   EmptyResponse: {}
+  /** shiftcode: the model was told that the tool call it wrote as text did not run. */
+  TextToolCall: {}
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
 
@@ -67,6 +70,8 @@ interface Input {
   readonly recoverMedia?: (failure: AIError, request: TextRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
+  /** shiftcode: tells the model that the tool call it wrote as text did not run, unless it was told already. */
+  readonly noteTextToolCall?: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -439,6 +444,17 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
+        // shiftcode: a call written as text never runs, since it can be text the model quotes.
+        if (
+          input.noteTextToolCall &&
+          !input.lastStep &&
+          input.model.model.compatibility?.unparsedOutput &&
+          record.finish?.finish === "stop" &&
+          record.written !== undefined &&
+          TextToolCall.ends(record.written, input.prepared.request.tools) &&
+          (yield* input.noteTextToolCall)
+        )
+          return Outcome.TextToolCall()
         // A tool-calls finish that carried no tool calls is as empty as a bare stop.
         if ((record.finish?.finish === "stop" || record.finish?.finish === "tool-calls") && !record.hasVisibleOutput)
           return Outcome.EmptyResponse()

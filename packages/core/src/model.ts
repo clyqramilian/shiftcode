@@ -404,7 +404,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         return (
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
-          value.available.find(automatic)
+          automatic(value.available)
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
@@ -446,9 +446,9 @@ export function isFree(model: Pick<Info, "cost">) {
   return model.cost.length > 0 && !model.cost.some((cost) => cost.input > 0)
 }
 
-/** Whether a chat model may be used without anyone choosing it; see `LocalServer.automatic`. */
-export function automatic(model: Pick<Info, "capabilities" | "settings">) {
-  return supportsText(model) && LocalServer.automatic(model.settings?.baseURL)
+/** The chat model to use when nobody chose one; see `LocalServer.pick`. */
+export function automatic(models: readonly Info[]) {
+  return LocalServer.pick(models.filter(supportsText))
 }
 
 export function supportsText(model: Pick<Info, "capabilities">) {

@@ -20,6 +20,7 @@ import {
   type ToolMessage,
   type UserMessage,
 } from "../schema/index.js"
+import { LeadingThink } from "../utils/leading-think.js"
 import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
@@ -236,12 +237,13 @@ export const OpenAIChatUsage = Schema.StructWithRest(
 
 const OpenAIChatToolCallDeltaFunction = Schema.Struct({
   name: optionalNull(Schema.String),
-  arguments: optionalNull(Schema.String),
+  // shiftcode: some local servers send the arguments as an object, and numeric call IDs.
+  arguments: optionalNull(Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)])),
 })
 
 export const OpenAIChatToolCallDelta = Schema.Struct({
   index: optionalNull(Schema.Number),
-  id: optionalNull(Schema.String),
+  id: optionalNull(Schema.Union([Schema.String, Schema.Number])),
   function: optionalNull(OpenAIChatToolCallDeltaFunction),
   custom: optionalNull(Schema.Struct({ name: optionalNull(Schema.String), input: optionalNull(Schema.String) })),
   extra_content: optionalNull(Schema.Unknown),
@@ -398,6 +400,12 @@ export interface ParserState {
   readonly nextToolIndex: number
   /** Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call. */
   readonly toolIndexAliases: ReadonlyMap<number, number>
+  /** shiftcode: the wire `id` of calls that got their own because an earlier call already had it. */
+  readonly repeatedIDs: ReadonlyMap<number, string>
+  /** shiftcode: set for a server with `Compatibility.unparsedOutput`. */
+  readonly think?: LeadingThink.State
+  /** shiftcode: the model's previous message was a thought it never closed, and this response continues from it. */
+  readonly unclosedBefore: boolean
   readonly requireFinishReason: boolean
 }
 
@@ -525,6 +533,14 @@ const reasoningField = (part: ReasoningPart, metadataKey: string) => {
   return typeof field === "string" ? field : undefined
 }
 
+// shiftcode: the tags around reasoning that arrived inside the content.
+const thinkTags = (part: ReasoningPart, metadataKey: string) => {
+  const native = part.native?.[metadataKey]
+  return typeof native?.thinkOpen === "string" && typeof native.thinkClose === "string"
+    ? { open: native.thinkOpen, close: native.thinkClose }
+    : undefined
+}
+
 const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) => {
   const observed = parts.flatMap((part) => {
     const details = part.native?.[metadataKey]?.reasoningDetails
@@ -586,6 +602,12 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
       continue
     }
     if (part.type === "reasoning") {
+      // shiftcode: goes back the way the model wrote it, so the server's cached prompt still matches.
+      const think = thinkTags(part, options.metadataKey)
+      if (think) {
+        content.push({ type: "text", text: `${think.open}${part.text}${think.close}` })
+        continue
+      }
       reasoning.push(part)
       continue
     }
@@ -600,7 +622,10 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     .map((part) => reasoningField(part, options.metadataKey))
     .find((value) => value !== undefined)
   const fullyStructured = reasoning.every((part) => Array.isArray(part.native?.[options.metadataKey]?.reasoningDetails))
+  // shiftcode: a template that finds the reasoning field, even empty, doesn't read the tags in the content.
+  const inline = reasoning.length === 0 && message.content.some((part) => part.type === "reasoning")
   const field = (() => {
+    if (inline) return
     if (configuredField !== undefined && (requireReasoning || reasoning.length > 0)) return configuredField
     if (reasoning.length === 0) return requireReasoning ? "reasoning_content" : undefined
     if (observedField !== undefined) return observedField
@@ -833,7 +858,12 @@ const lowerMessages = Effect.fnUntraced(function* (
     }
     if (
       message.role === "assistant" &&
-      message.content.every((part) => part.type === "reasoning" || (part.type === "text" && part.text.trim() === ""))
+      message.content.every(
+        (part) =>
+          // shiftcode: a thought written into the content is part of the prompt the server has cached.
+          (part.type === "reasoning" && !thinkTags(part, lowering.metadataKey)?.open) ||
+          (part.type === "text" && part.text.trim() === ""),
+      )
     )
       continue
     if (message.role === "tool") {
@@ -1014,7 +1044,14 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
           ? []
           : undefined
         : definitions.map((tool) => lowerTool(tool, lowering, supportsStrictMode, custom.get(tool.name))),
-    tool_choice: hasActiveTools && request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined,
+    // shiftcode: the engines' own default, sent because some gateways parse tool calls only when it is there.
+    tool_choice: !hasActiveTools
+      ? undefined
+      : request.toolChoice
+        ? lowerToolChoice(request.toolChoice, custom)
+        : request.model.compatibility?.unparsedOutput
+          ? "auto"
+          : undefined,
     stream: true as const,
     ...((request.model.capabilities?.streamUsage ?? true) ? { stream_options: { include_usage: true } } : {}),
     ...(zaiToolStream && hasActiveTools ? { tool_stream: true } : {}),
@@ -1230,11 +1267,13 @@ const reasoningMetadata = (
   field: ParserState["reasoningField"],
   details?: ReadonlyArray<ReasoningDetail>,
   opaque?: string,
+  think?: Pick<LeadingThink.State, "open" | "close">,
 ) => ({
   [metadataKey]: {
     ...(field ? { reasoningField: field } : {}),
     ...(details ? { reasoningDetails: details } : {}),
     ...(opaque ? { reasoningOpaque: opaque } : {}),
+    ...(think ? { thinkOpen: think.open, thinkClose: think.close } : {}),
   },
 })
 
@@ -1301,13 +1340,18 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         }
       : state.finish
     const delta = choice?.delta
-    const toolDeltas = delta?.tool_calls ?? []
+    const toolDeltas = (delta?.tool_calls ?? []).map((tool) => ({
+      ...tool,
+      id: tool.id == null ? undefined : String(tool.id),
+      function: tool.function && { ...tool.function, arguments: argumentText(tool.function.arguments) },
+    }))
     let tools = state.tools
     let pendingTools = state.pendingTools
     let customCalls = state.customCalls
     let latestToolIndex = state.latestToolIndex
     let nextToolIndex = state.nextToolIndex
     let toolIndexAliases = state.toolIndexAliases
+    let repeatedIDs = state.repeatedIDs
 
     let lifecycle = state.lifecycle
 
@@ -1362,12 +1406,19 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         "reasoning-0",
         reasoningMetadata(state.metadataKey, reasoningField),
       )
+    const split = splitContent(state, {
+      content: delta?.content ?? "",
+      parsed: state.reasoningEmitted || text !== undefined,
+      ends: toolDeltas.length > 0,
+    })
+    if (split.think?.open && !state.think?.open) lifecycle = Lifecycle.reasoningStart(lifecycle, events, "reasoning-0")
+    if (split.reasoning) lifecycle = Lifecycle.reasoningDelta(lifecycle, events, "reasoning-0", split.reasoning)
     const reasoningEmitted = state.reasoningEmitted || lifecycle.reasoning.has("reasoning-0")
 
     // Reasoning is one response-wide channel: it stays open alongside text and
     // refusal output so late reasoning deltas and details join the same block,
     // and `finishEvents` closes it once with the complete metadata.
-    if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
+    if (split.text) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", split.text)
 
     if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
@@ -1379,7 +1430,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
       const wire = tool.index == null ? undefined : (toolIndexAliases.get(tool.index) ?? tool.index)
       const occupant = wire === undefined ? undefined : (tools[wire] ?? pendingTools[wire])
-      const reused = Boolean(tool.id && occupant?.id && occupant.id !== tool.id)
+      const occupantID = wire === undefined ? undefined : (repeatedIDs.get(wire) ?? occupant?.id)
+      const reused = Boolean(tool.id && occupantID && occupantID !== tool.id)
       const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
       const fallbackTool = tools[fallback] ?? pendingTools[fallback]
       const index =
@@ -1389,7 +1441,10 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       if (reused && tool.index != null) toolIndexAliases = new Map([...toolIndexAliases, [tool.index, index]])
       const current = tools[index]
       const pending = pendingTools[index]
-      const id = current?.id ?? pending?.id ?? (tool.id || undefined)
+      // shiftcode: a second call under an ID that is taken gets its own, since results are matched to calls by ID.
+      const repeated = state.think !== undefined && !current && !pending && matched !== undefined
+      if (repeated && tool.id) repeatedIDs = new Map([...repeatedIDs, [index, tool.id]])
+      const id = current?.id ?? pending?.id ?? (repeated ? newCallID() : tool.id || undefined)
       const name = current?.name ?? pending?.name ?? (tool.function?.name || tool.custom?.name || undefined)
       // Custom calls stream raw text; re-encode it as JSON arguments for the call's field.
       const opening = Boolean(tool.custom) && !customCalls.has(index)
@@ -1439,6 +1494,13 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     }
 
     const finalizeTools = ProviderShared.canFinalizeTools(finish?.reason)
+    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length) {
+      const identified = yield* identifyTools(tools, pendingTools, state.metadataKey)
+      tools = identified.tools
+      pendingTools = identified.pendingTools
+      if (identified.events.length) lifecycle = Lifecycle.start(lifecycle)
+      events.push(...identified.events)
+    }
     if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
@@ -1472,11 +1534,88 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         latestToolIndex,
         nextToolIndex,
         toolIndexAliases,
+        repeatedIDs,
+        think: split.think,
+        unclosedBefore: state.unclosedBefore,
         requireFinishReason: state.requireFinishReason,
       },
       events,
     ] as const
   })
+
+const newCallID = () => `call_${crypto.randomUUID().replaceAll("-", "")}`
+
+/** An object is encoded as text; an empty one is only a placeholder that some servers send ahead of the text. */
+const argumentText = (value: string | Readonly<Record<string, unknown>> | null | undefined) => {
+  if (value == null || typeof value === "string") return value
+  return Object.keys(value).length === 0 ? "" : ProviderShared.encodeJson(value)
+}
+
+/** shiftcode: starts the calls whose server never sent an ID. By now none can follow. Calls without a name stay pending. */
+const identifyTools = Effect.fnUntraced(function* (
+  tools: ParserState["tools"],
+  pendingTools: ParserState["pendingTools"],
+  metadataKey: string,
+) {
+  const events: StreamEvent[] = []
+  const remaining = { ...pendingTools }
+  let started = tools
+  for (const key in pendingTools) {
+    const pending = pendingTools[key]
+    if (!pending?.name) continue
+    const result = ToolStream.appendOrStart(
+      ADAPTER,
+      started,
+      Number(key),
+      {
+        id: pending.id ?? newCallID(),
+        name: pending.name,
+        text: pending.input,
+        native: pending.extraContent && { [metadataKey]: { extraContent: pending.extraContent } },
+      },
+      "OpenAI Chat tool call delta is missing id or name",
+    )
+    if (ToolStream.isError(result)) return yield* result
+    started = result.tools
+    events.push(...result.events)
+    delete remaining[key]
+  }
+  return { tools: started, pendingTools: remaining, events }
+})
+
+/** shiftcode: takes a leading `<think>` block out of the content. */
+const splitContent = (
+  state: Pick<ParserState, "think">,
+  input: {
+    readonly content: string
+    /** Whether the server reports reasoning on its own. Then it has parsed the output, and a tag is content. */
+    readonly parsed: boolean
+    /** Whether other output follows this content. */
+    readonly ends: boolean
+  },
+) => {
+  if (!state.think) return { text: input.content, reasoning: "", think: undefined }
+  const flushed = input.parsed && state.think.phase === "before" ? LeadingThink.flush(state.think) : undefined
+  const pushed = LeadingThink.push(flushed?.state ?? state.think, input.content)
+  const ended = input.ends ? LeadingThink.flush(pushed.state) : undefined
+  return {
+    text: `${flushed?.text ?? ""}${pushed.text}${ended?.text ?? ""}`,
+    reasoning: `${pushed.reasoning}${ended?.reasoning ?? ""}`,
+    think: ended?.state ?? pushed.state,
+  }
+}
+
+/** shiftcode: whether the last assistant message is only a thought whose tag never closed. */
+const endsUnclosed = (request: TextRequest) => {
+  const last = request.messages.findLast((message) => message.role === "assistant")
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  return (
+    last?.content.every((part) => {
+      const tags = part.type === "reasoning" ? thinkTags(part, metadataKey) : undefined
+      return tags !== undefined && tags.open !== "" && tags.close === ""
+    }) ?? false
+  )
+}
 
 // Custom calls close their JSON fragment before every pending call finishes.
 const finishTools = Effect.fnUntraced(function* (
@@ -1498,14 +1637,30 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
       }),
     })
   const events: StreamEvent[] = []
+  const identified =
+    state.finish === undefined ? yield* identifyTools(state.tools, state.pendingTools, state.metadataKey) : undefined
   const toolCallEvents =
-    state.finish === undefined && Object.keys(state.tools).length > 0
-      ? (yield* finishTools(state, state.tools, state.customCalls)).events
+    identified && Object.keys(identified.tools).length > 0
+      ? [...identified.events, ...(yield* finishTools(state, identified.tools, state.customCalls)).events]
       : state.toolCallEvents
   const hasToolCalls = toolCallEvents.length > 0
   const finish = state.finish
     ? { ...state.finish, reason: state.finish.reason === "stop" && hasToolCalls ? "tool-calls" : state.finish.reason }
     : { reason: hasToolCalls ? ("tool-calls" as const) : ("stop" as const) }
+  const held = state.think && LeadingThink.flush(state.think)
+  let open = state.lifecycle
+  if (held?.reasoning) open = Lifecycle.reasoningDelta(open, events, "reasoning-0", held.reasoning)
+  if (held?.text) open = Lifecycle.textDelta(open, events, "text-0", held.text)
+  // shiftcode: with a tag that never closed, everything has streamed as reasoning. Prose is the answer after all. A
+  // real thought stays reasoning, which leaves the answer empty so the caller can ask for one, but only once.
+  const think = held?.state.open ? held.state : undefined
+  const answer =
+    think?.close === "" &&
+    finish.reason === "stop" &&
+    open.text.size === 0 &&
+    (LeadingThink.isProse(think) || (state.unclosedBefore && think.inside.trim() !== ""))
+      ? think.open + think.inside
+      : undefined
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
@@ -1513,17 +1668,29 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
     state.reasoningField,
     state.reasoningDetailsObserved ? [...state.reasoningDetails] : undefined,
     state.reasoningOpaque,
+    answer === undefined ? think : { open: "", close: "" },
   )
   const started =
     (state.reasoningDetailsObserved || state.reasoningOpaque !== undefined) && !state.reasoningEmitted
       ? Lifecycle.reasoningStart(
-          state.lifecycle,
+          open,
           events,
           "reasoning-0",
           reasoningMetadata(state.metadataKey, state.reasoningField),
         )
-      : state.lifecycle
-  const ended = Lifecycle.textEnd(Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata), events, "text-0")
+      : open
+  const reasoned = Lifecycle.reasoningEnd(
+    started,
+    events,
+    "reasoning-0",
+    metadata,
+    answer === undefined ? undefined : "",
+  )
+  const ended = Lifecycle.textEnd(
+    answer === undefined ? reasoned : Lifecycle.textDelta(reasoned, events, "text-0", answer),
+    events,
+    "text-0",
+  )
   const lifecycle = toolCallEvents.length ? Lifecycle.start(ended) : ended
   events.push(...toolCallEvents)
   Lifecycle.finish(lifecycle, events, { ...finish, usage: state.usage })
@@ -1562,6 +1729,9 @@ export const protocol = Protocol.make({
       reasoningEmitted: false,
       nextToolIndex: 0,
       toolIndexAliases: new Map(),
+      repeatedIDs: new Map(),
+      think: request.model.compatibility?.unparsedOutput ? LeadingThink.initial : undefined,
+      unclosedBefore: Boolean(request.model.compatibility?.unparsedOutput) && endsUnclosed(request),
       requireFinishReason: request.model.compatibility?.requireFinishReason ?? true,
     }),
     step: (state: ParserState, event) => (event === DONE ? Effect.succeed([state, []] as const) : step(state, event)),

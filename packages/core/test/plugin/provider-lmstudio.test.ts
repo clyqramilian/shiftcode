@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
@@ -128,6 +129,71 @@ describe("LMStudioPlugin", () => {
           })
         }),
       (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("keeps the context a model was last loaded with, and offers its reasoning options", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { loaded: [] as number[] }
+        const requests = { count: 0 }
+        return {
+          state,
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({
+                models: [
+                  {
+                    type: "llm",
+                    key: "openai/gpt-oss-20b",
+                    display_name: "GPT OSS 20B",
+                    loaded_instances: state.loaded.map((context_length) => ({ config: { context_length } })),
+                    max_context_length: 131_072,
+                    capabilities: {
+                      vision: false,
+                      trained_for_tool_use: true,
+                      reasoning: { allowed_options: ["off", "on", "low", "high"], default: "low" },
+                    },
+                  },
+                  {
+                    type: "llm",
+                    key: "tiny",
+                    display_name: "Tiny",
+                    loaded_instances: [],
+                    max_context_length: 2048,
+                  },
+                ],
+              })
+            },
+          }),
+        }
+      }),
+      ({ state, requests, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const model = modelState.get(Provider.ID.make("lmstudio"), Model.ID.make("openai/gpt-oss-20b"))
+          yield* addPlugin(server.url.origin, "5 millis").pipe(
+            Effect.provideService(App.Service, App.make({ channel: "shiftcode" })),
+          )
+          // Not loaded: what LM Studio loads a model with by default, not the 131,072 it could do.
+          yield* eventually(model, (item) => item?.limit.context === 8192)
+          expect((yield* model)?.variants.map((variant) => String(variant.id))).toEqual(["none", "low", "high"])
+          expect((yield* modelState.get(Provider.ID.make("lmstudio"), Model.ID.make("tiny")))?.limit.context).toBe(2048)
+
+          state.loaded = [65_536]
+          yield* eventually(model, (item) => item?.limit.context === 65_536)
+          state.loaded = []
+          const start = requests.count
+          yield* eventually(
+            Effect.sync(() => requests.count),
+            (count) => count >= start + 3,
+          )
+          expect((yield* model)?.limit.context).toBe(65_536)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
     ),
   )
 

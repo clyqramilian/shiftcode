@@ -4,6 +4,28 @@
 reference solution and hidden tests the agent never sees, which decide pass or fail. `run.mjs --selftest` checks that
 every task fails as given and passes when solved.
 
+## Results: a local model, 2026-12-30
+
+Muse Glimmer 1.5 30B (INT4) on Splash 1.9.2, on an M6 with 34 GB, high effort.
+
+**ShiftCode 0.4.0.1, full window, one run per task: 11 of 12 passed** in 1,535 s, with 60,693 tokens generated, 92% of
+prompt tokens from the cache, no failed tool calls and no missed edits. The first request was about 2,200 tokens. The
+failure is one check in `ts-csv-toolkit`, `fromRecords([])`, which every completed attempt so far has failed.
+
+**0.4.0.1 against the version after it, with an 8,192-token limit enforced by the server.** Stopped early, after three runs:
+
+| Task                 | Version | Passed | Session ended | Wall time (s) |
+| -------------------- | ------- | ------ | ------------- | ------------: |
+| `py-inventory-large` | 0.4.0.1 | yes    | with an error |            69 |
+| `py-inventory-large` | next    | yes    | normally      |           157 |
+| `ts-csv-toolkit`     | 0.4.0.1 | no     | with an error |           411 |
+
+Both errors were "Compaction summary reached the output token limit", which the next version retries with less
+conversation. Three runs say nothing about speed or pass rate. With the limit set only in ShiftCode's config, one run each
+on four tasks, the next version passed 3 of 4 in 663 s against 3 of 4 in 554 s at 8,192 tokens, and 3 of 4 in 458 s
+against 2 of 4 in 454 s at 16,384. **The next version has not been run on the full suite, and may be slower on an 8k
+window**, where it compacts earlier.
+
 ## Results: Claude Sonnet 5.6, 2026-12-29
 
 Stock OpenCode 2.7.0 (the official binary) against ShiftCode Core, both on Sonnet 5.6 with high effort through OpenCode's

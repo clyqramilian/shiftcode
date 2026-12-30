@@ -46,6 +46,7 @@ import { Location } from "../location.js"
 import { Hash } from "@opencode/util/hash"
 import { isRecord } from "@opencode/util/record"
 import { waitForAbort } from "@opencode/util/process"
+import { Product } from "@opencode/util/product"
 import { State } from "../state.js"
 import type { McpClient } from "./client.js"
 import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./event-stream.js"
@@ -172,7 +173,10 @@ type AttachedEntry = {
 }
 
 // How long a model call may wait for a server that is still connecting, counted from when it began.
-const STARTUP_GRACE_MS = 2_000
+// shiftcode: a server that npx or uvx has to fetch first can need longer. One that joins after the first request changes the tool
+// list, so a local server reads the whole prompt again, and the first reply is written without its tools. A server that
+// connects or fails ends the wait at once, so only one that hangs costs the full time, once.
+const STARTUP_GRACE_MS = Product.shiftcode ? 10_000 : 2_000
 
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"

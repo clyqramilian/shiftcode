@@ -1,3 +1,4 @@
+import { LocalServer } from "@opencode/util/local-server"
 import { Product } from "@opencode/util/product"
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
@@ -199,7 +200,8 @@ export function DialogIntegration(
     })
   })
 
-  // shiftcode: the catalog behind most cloud providers is off by default, so say how to turn it on.
+  // shiftcode: this list holds cloud providers only, and the catalog behind most of them is off by default, so say how
+  // local servers appear and how to turn the catalog on.
   const client = useClient()
   const [catalogOff] = createResource(
     () => Product.shiftcode && location,
@@ -215,9 +217,12 @@ export function DialogIntegration(
       title="Connect an integration"
       options={options()}
       footer={
-        catalogOff() ? (
+        Product.shiftcode ? (
           <text fg={theme.text.muted} wrapMode="word">
-            Cloud models are off. To list them, set "plugins": ["opencode.models.dev"] in shiftcode.json.
+            Local servers need no connection. {LocalServer.NO_MODEL_HELP}
+            {catalogOff()
+              ? ' Cloud models are off. To list them, set "plugins": ["opencode.models.dev"] in shiftcode.json.'
+              : ""}
           </text>
         ) : undefined
       }

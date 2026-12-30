@@ -1,5 +1,6 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
+import { TextBoundary } from "@opencode/util/text-boundary"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
@@ -233,8 +234,15 @@ const formatInputIssues = (
     return `- ${path}: ${issue.message}`
   })
   if (issues.length > 5) details.push(`- ...and ${issues.length - 5} more ${issues.length === 6 ? "issue" : "issues"}`)
-  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}${signature === undefined ? "" : `\n\nExpected input: ${signature}`}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
+  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}${signature === undefined ? "" : `\n\nExpected input: ${signature}`}\n\nArguments provided:\n${JSON.stringify(value, clipped, 2)}\n\nUpdate the arguments and call the tool again.`
 }
+
+// shiftcode: enough of each string to recognize the argument. A whole file sent to write came back as a second copy.
+const clipped = (_key: string, value: unknown) =>
+  typeof value === "string" && value.length > ECHO_CHARS + 50
+    ? `${TextBoundary.head(value, ECHO_CHARS)}… (${value.length} characters)`
+    : value
+const ECHO_CHARS = 200
 
 const jsonSchema = (schema: JsonSchema.JsonSchema) => {
   const draft =

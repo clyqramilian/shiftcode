@@ -351,6 +351,26 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "List all available models",
       globalFlags: ServerFlags,
     }),
+    // shiftcode: only in ShiftCode builds, so the command tree upstream's fixtures describe stays the same.
+    ...(Product.shiftcode
+      ? [
+          Spec.make("doctor", {
+            description: "Check local model servers and the settings for them",
+            globalFlags: ServerFlags,
+            params: {
+              tools: Flag.Boolean("tools").pipe(
+                Flag.withDescription("Also ask the model for a tool call"),
+                Flag.withDefault(false),
+              ),
+              speed: Flag.Boolean("speed").pipe(
+                Flag.withDescription("Also measure prompt cache reuse and speed with two requests"),
+                Flag.withDefault(false),
+              ),
+              json: Flag.Boolean("json").pipe(Flag.withDescription("Print JSON"), Flag.withDefault(false)),
+            },
+          }),
+        ]
+      : []),
     Spec.make("stats", {
       description: "Show shareable usage statistics",
       globalFlags: ServerFlags,

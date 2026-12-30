@@ -14,6 +14,12 @@ import { Model } from "@opencode/core/model"
 import { Session } from "@opencode/core/session"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { McpTool } from "@opencode/core/tool/mcp"
+import { EditTool } from "@opencode/core/tool/plugin/edit"
+import { GlobTool } from "@opencode/core/tool/plugin/glob"
+import { GrepTool } from "@opencode/core/tool/plugin/grep"
+import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { WriteTool } from "@opencode/core/tool/plugin/write"
 import { Mcp } from "@opencode/core/mcp/index"
 import { SessionMessage } from "@opencode/core/session/message"
 import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/effect/provider"
@@ -246,7 +252,23 @@ describe("Core agent", () => {
 })
 
 describe("tool calls", () => {
-  const run = Effect.fnUntraced(function* (tool: string, input: unknown, after?: Partial<ToolHooks["execute.after"]>) {
+  const registered: Record<string, unknown> = {
+    read: ReadTool.Input,
+    edit: EditTool.Input,
+    write: WriteTool.Input,
+    // The real one has another field next to these.
+    shell: Schema.Struct({ ...ShellTool.Input.fields, persistent: Schema.optionalKey(Schema.Boolean) }),
+    grep: GrepTool.Input,
+    glob: GlobTool.Input,
+    github_Search: {},
+    terminal: {},
+  }
+  const run = Effect.fnUntraced(function* (
+    tool: string,
+    input: unknown,
+    after?: Partial<ToolHooks["execute.after"]>,
+    tools = registered,
+  ) {
     const event = {
       tool,
       codemode: false,
@@ -262,6 +284,10 @@ describe("tool calls", () => {
       host({
         tool: {
           ...base.tool,
+          list: () =>
+            Effect.succeed(
+              Object.entries(tools).map(([id, input]) => ({ id, name: id, description: id, input }) as never),
+            ),
           hook: (name, callback) => callback(events[name]).pipe(Effect.orDie, Effect.as({ dispose: Effect.void })),
         },
       }),
@@ -281,9 +307,100 @@ describe("tool calls", () => {
         replaceAll: true,
       })
       expect(input(yield* run("read", { path: "a", file_path: "b" }))).toEqual({ path: "a" })
-      expect(input(yield* run("Bash", { cmd: "ls", timeout_ms: 5 }))).toEqual({ command: "ls", timeout: 5 })
+      expect(input(yield* run("read", { filepath: "a", start_line: "5", end_line: 9 }))).toEqual({
+        path: "a",
+        offset: "5",
+        limit: 5,
+      })
+      expect(input(yield* run("read", { target_file: "a", end_line: 9, limit: 3 }))).toEqual({
+        path: "a",
+        end_line: 9,
+        limit: 3,
+      })
+      expect(input(yield* run("write", { path: "a.json", content: { b: [1] } }))).toEqual({
+        path: "a.json",
+        content: '{\n  "b": [\n    1\n  ]\n}\n',
+      })
+      expect(input(yield* run("write", { path: "a.ts", content: { b: 1 } }))).toEqual({
+        path: "a.ts",
+        content: { b: 1 },
+      })
       expect(input(yield* run("websearch", { query: "x" }))).toEqual({ query: "x" })
       expect(input(yield* run("edit", "not an object"))).toBe("not an object")
+    }),
+  )
+
+  it.effect("read a shell timeout that can only be seconds as seconds", () =>
+    Effect.gen(function* () {
+      const timeout = Effect.fnUntraced(function* (input: Record<string, unknown>) {
+        const events = yield* run("shell", { command: "ls", ...input })
+        return (events["execute.before"].input as { timeout?: unknown }).timeout
+      })
+      expect(yield* timeout({ timeout: 60 })).toBe(60_000)
+      expect(yield* timeout({ timeout: "300" })).toBe(300_000)
+      expect(yield* timeout({ timeout: 120 })).toBe(120_000)
+      expect(yield* timeout({ timeout: 500 })).toBe(500)
+      expect(yield* timeout({ timeout: 1_000 })).toBe(1_000)
+      expect(yield* timeout({ timeout: 0 })).toBe(0)
+      expect(yield* timeout({ timeout_ms: 500 })).toBe(500)
+      expect(yield* timeout({})).toBeUndefined()
+    }),
+  )
+
+  it.effect("take a grep without a limit as one with the default", () =>
+    Effect.gen(function* () {
+      const input = (events: ToolHooks) => events["execute.before"].input
+      expect(input(yield* run("Grep", { pattern: "a", head_limit: 0 }))).toEqual({ pattern: "a" })
+      expect(input(yield* run("Grep", { pattern: "a", head_limit: 5 }))).toEqual({ pattern: "a", limit: 5 })
+    }),
+  )
+
+  it.effect("leave the input of a tool that replaces a built-in one alone", () =>
+    Effect.gen(function* () {
+      const custom = Schema.Struct({
+        cmd: Schema.String,
+        timeout: Schema.Number,
+        command: Schema.optional(Schema.String),
+      })
+      for (const name of ["shell", "Shell", "bash"]) {
+        const events = yield* run(name, { cmd: "ls", timeout: 5 }, undefined, { ...registered, shell: custom })
+        expect(events["execute.before"].tool).toBe("shell")
+        expect(events["execute.before"].input).toEqual({ cmd: "ls", timeout: 5 })
+      }
+    }),
+  )
+
+  it.effect("accept other harnesses' tool names for a registered tool", () =>
+    Effect.gen(function* () {
+      const call = (events: ToolHooks) => [events["execute.before"].tool, events["execute.before"].input]
+      for (const [name, sent, tool, input] of [
+        ["Read", { file_path: "a" }, "read", { path: "a" }],
+        ["read_file", { target_file: "a" }, "read", { path: "a" }],
+        ["ls", {}, "read", { path: "." }],
+        ["list_directory", { dir_path: "src" }, "read", { path: "src" }],
+        ["write_file", { file_path: "a", content: "b" }, "write", { path: "a", content: "b" }],
+        [
+          "Edit",
+          { file_path: "a", old_string: "b", new_string: "c" },
+          "edit",
+          { path: "a", oldString: "b", newString: "c" },
+        ],
+        [
+          "str_replace",
+          { path: "a", old_str: "b", new_str: "c" },
+          "edit",
+          { path: "a", oldString: "b", newString: "c" },
+        ],
+        ["run_shell_command", { command: "ls", directory: "src" }, "shell", { command: "ls", workdir: "src" }],
+        ["Bash", { command: "ls", run_in_background: true }, "shell", { command: "ls", background: true }],
+        ["search_file_content", { pattern: "a", dir_path: "src" }, "grep", { pattern: "a", path: "src" }],
+        ["GitHub_search", { query: "a" }, "github_Search", { query: "a" }],
+        // A registered tool keeps its own name and arguments, and a name nobody has is left for the error.
+        ["terminal", { cmd: "ls" }, "terminal", { cmd: "ls" }],
+        ["multi_edit", { file_path: "a" }, "multi_edit", { file_path: "a" }],
+        ["constructor", { file_path: "a" }, "constructor", { file_path: "a" }],
+      ] as const)
+        expect(call(yield* run(name, sent)), name).toEqual([tool, input])
     }),
   )
 

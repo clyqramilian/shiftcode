@@ -47,6 +47,14 @@ const patterns = [
   /range of input length should be/i,
   /too many tokens/i,
   /token limit exceeded/i,
+  // shiftcode: local servers. llama.cpp and LM Studio, once generation has filled the context:
+  /context size has been exceeded/i,
+  // Ollama
+  /prompt is longer than the context length/i,
+  // vLLM, for the prompt alone and for the prompt plus one output token
+  /longer than the maximum model length of \d+/i,
+  // LM Studio
+  /loaded with context length of only \d+ tokens/i,
 ]
 
 const payloadPatterns = [
@@ -331,6 +339,9 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     (codes.includes("request_too_large") || codes.includes("user_request_timeout") || isPayloadTooLarge(text))
   )
     return new AIError.PayloadTooLarge(details)
+  // shiftcode: llama.cpp reports a full context as a server error, with exactly this message.
+  if (input.status === 500 && /^context size has been exceeded\.?$/i.test(input.message.trim()))
+    return new AIError.ContextOverflow(details)
   if (
     clientScoped &&
     (codes.includes("context_length_exceeded") ||

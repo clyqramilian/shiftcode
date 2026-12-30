@@ -18,17 +18,19 @@ providers when you choose one. No server is required, and ShiftCode never starts
 
 ## What is different
 
-|                          | OpenCode 2.7.0                                 | ShiftCode                                                                              |
-| ------------------------ | ---------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Default agent            | Build, with 11 tools                           | Core, with 6: read, edit, write, shell, grep, glob. Build and Plan are one Tab away    |
-| First request            | 25,815 characters                              | 5,576 characters                                                                       |
-| Session titles           | A second request to a model                    | Your first message, with no request                                                    |
-| When no model is chosen  | May pick a cloud model                         | Uses one on your machine or network, or asks                                           |
-| Cloud model catalog      | Downloaded at startup                          | Off until you turn it on, which saves about 100 MB of memory                           |
-| Slow local prompts       | Gives up after five minutes without a response | Waits, and shows how much of the prompt has been read                                  |
-| After a turn             | Tokens and speed                               | Also new and cached tokens, time to first token, prefill and decode speed, if reported |
-| A model going in circles | Keeps going                                    | Is told to step back, then to stop and report                                          |
-| Context size             | What you configure                             | The same. ShiftCode never lowers it                                                    |
+|                            | OpenCode 2.7.0                                        | ShiftCode                                                                                           |
+| -------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Default agent              | Build, with 11 tools                                  | Core, with 6: read, edit, write, shell, grep, glob. Build and Plan are one Tab away                 |
+| First request              | 25,815 characters                                     | 5,576 characters                                                                                    |
+| Session titles             | A second request to a model                           | Your first message, with no request                                                                 |
+| When no model is chosen    | May pick a cloud model                                | Uses one on your machine or network, or asks                                                        |
+| Cloud model catalog        | Downloaded at startup                                 | Off until you turn it on, which saves about 100 MB of memory                                        |
+| Slow local prompts         | Gives up after five minutes without a response        | Waits, and shows how much of the prompt has been read                                               |
+| After a turn               | Tokens and speed                                      | Also new and cached tokens, time to first token, prefill and decode speed, if reported              |
+| A model going in circles   | Keeps going                                           | Is told to step back, then to stop and report                                                       |
+| Context size               | What you configure, or what the model was trained for | What the server really serves. ShiftCode never lowers a size you set, and warns when it is too high |
+| Small context windows      | At 32k, compacts at half the window                   | Compaction and file reads are sized by the window, from 8k up                                       |
+| Something is misconfigured | An error from the server                              | `shiftcode doctor` names the line to change                                                         |
 
 Permissions work as in OpenCode and apply to Core too.
 
@@ -37,9 +39,10 @@ Permissions work as in OpenCode and apply to Core too.
 On 12 small coding tasks with Claude Sonnet 5.6, three runs each, ShiftCode Core and stock OpenCode both passed 33 of 36.
 Core generated 9% fewer tokens, sent 49% fewer cached prompt tokens and finished 7% sooner.
 
-**That was a cloud model. The suite has not been run on a local model yet**, so how much faster one gets is still an open
-question. Core's prompt was also chosen on these same tasks. The [benchmark page](docs/shiftcode/benchmark.md) has the
-full results, a partial comparison with Pi, and how to run it on your own server.
+**That was a cloud model.** On a local one, Muse Glimmer 1.5 30B on an M6 Mac, ShiftCode Core passed 11 of 12 tasks in one run
+each. No other harness has been run on it yet, so how much faster ShiftCode is there is still an open question. Core's prompt
+was also chosen on these same tasks. The [benchmark page](docs/shiftcode/benchmark.md) has the full results, a partial
+comparison with Pi, and how to run it on your own server.
 
 ## Install
 
@@ -68,7 +71,8 @@ The script installs nothing. It prints the path of the binary; copy that to a di
 
 ## Set up a model
 
-LM Studio, Ollama and vLLM are found while they run. For any other server, describe it in
+Ollama, LM Studio and vLLM are found while they run, and so is any OpenAI-compatible server on port 8080 or 8000 that says
+how much context it serves, such as llama.cpp and Splash. For any other server, describe it in
 `~/.config/shiftcode/shiftcode.json`:
 
 ```json
@@ -88,8 +92,8 @@ LM Studio, Ollama and vLLM are found while they run. For any other server, descr
 }
 ```
 
-Use the model ID your server lists at `/v1/models`, and set `context` to what it really serves. Then run `shiftcode` in a
-project.
+Use the model ID your server lists at `/v1/models`, and set `context` to what it really serves. `shiftcode doctor` checks
+both. Then run `shiftcode` in a project.
 
 The format is OpenCode's, but ShiftCode has its own config, sessions and background service, so the two can be installed
 side by side.

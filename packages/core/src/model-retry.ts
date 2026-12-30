@@ -1,6 +1,8 @@
 export * as ModelRetry from "./model-retry.js"
 
 import { AIError } from "@opencode/ai/effect"
+import { LocalServer } from "@opencode/util/local-server"
+import { Product } from "@opencode/util/product"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -68,23 +70,65 @@ const unreachableSchedule = Schedule.max([
   ),
 )
 
+// shiftcode: a model server on this machine or network fails for other reasons than a cloud API. Refused means nobody
+// started it, so a few quick tries are enough to bridge a restart. While it loads a model it answers 503, and a large
+// model on a slow disk takes minutes. If loading fails, the server exits and the next attempt is refused.
+const REFUSED_CODES = new Set(["ECONNREFUSED", "ConnectionRefused"])
+export const LOADING_WINDOW = Duration.minutes(15)
+// Not "Error loading model: CUDA out of memory", which is a 503 too, but waiting doesn't fix it.
+const LOADING = /^\s*loading model\b|"(?:message|error|detail)"\s*:\s*"loading model\b|\bis (?:still )?loading\b/i
+
+export const localFailure = (error: AIError) => {
+  const reason = error.reason
+  if (reason._tag === "Network") {
+    if (reason.code === undefined || !LocalServer.isLocal(reason.url)) return undefined
+    if (REFUSED_CODES.has(reason.code)) return "refused"
+    return UNREACHABLE_CODES.has(reason.code) ? "unreachable" : undefined
+  }
+  if (reason.http?.status !== 503 || !LocalServer.isLocal(reason.http.url)) return undefined
+  return LOADING.test(reason.body ?? reason.message) ? "loading" : undefined
+}
+
+const refusedSchedule = Schedule.max([Schedule.exponential("500 millis"), Schedule.recurs(3)]).pipe(
+  Schedule.setInputType<Input>(),
+)
+
+const loadingSchedule = Schedule.max([
+  Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced("10 seconds")]),
+  Schedule.during(LOADING_WINDOW),
+]).pipe(
+  Schedule.setInputType<Input>(),
+  Schedule.modifyDelay(({ input, duration }) =>
+    Effect.succeed(Duration.max(duration, Duration.millis(retryAfter(input) ?? 0))),
+  ),
+)
+
 // A timed-out attempt already waited minutes before failing, so the general allowance would let a
 // dead provider hold a call for most of an hour. Cap those attempts well below it.
 const MAX_TIMEOUT_RETRIES = 3
 
-export const policy = Effect.gen(function* () {
+/** `local` turns on the schedules for local servers, as in ShiftCode builds. */
+export const makePolicy = Effect.fnUntraced(function* (local: boolean) {
   const step = yield* Schedule.toStep(schedule)
   const unreachable = yield* Schedule.toStep(unreachableSchedule)
+  const refused = yield* Schedule.toStep(refusedSchedule)
+  const loading = yield* Schedule.toStep(loadingSchedule)
+  const select = (input: Input) => {
+    const failure = local && input.retry ? localFailure(input.cause) : undefined
+    if (failure === "refused") return refused
+    if (failure === "loading") return loading
+    // A local name that doesn't resolve is more likely wrong or switched off than an outage that will pass.
+    if (failure === "unreachable") return step
+    // Unreachable failures don't spend the general allowance, so a flaky link that also drops streams keeps it.
+    return input.retry && isUnreachable(input.cause) ? unreachable : step
+  }
   let attempt = 1
   let timeouts = 0
   return (input: Input) =>
     Effect.gen(function* () {
       if (isCertificateFailure(input.cause.reason)) return undefined
       const now = yield* Clock.currentTimeMillis
-      // Unreachable failures don't spend the general allowance, so a flaky link that also drops streams keeps it.
-      const next = yield* (input.retry && isUnreachable(input.cause) ? unreachable : step)(now, input).pipe(
-        Pull.catchDone(() => Effect.succeed(undefined)),
-      )
+      const next = yield* select(input)(now, input).pipe(Pull.catchDone(() => Effect.succeed(undefined)))
       if (!next) return undefined
       const [, duration] = next
       attempt++
@@ -96,6 +140,8 @@ export const policy = Effect.gen(function* () {
       }
     })
 })
+
+export const policy = makePolicy(Product.shiftcode)
 
 /** Retry a buffered model call from scratch; failed attempts never contribute to its returned output. */
 export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
