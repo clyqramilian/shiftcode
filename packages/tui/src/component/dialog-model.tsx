@@ -1,4 +1,6 @@
 import type { ModelInfo } from "@opencode/client"
+import { LocalServer } from "@opencode/util/local-server"
+import { Product } from "@opencode/util/product"
 import { useRenderer } from "@opentui/solid"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
@@ -12,6 +14,7 @@ import { useData } from "../context/data"
 import { modelPreferenceKey } from "../model-preference"
 import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
+import { Locale } from "../util/locale"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 import { Spinner } from "./spinner"
@@ -91,8 +94,18 @@ function DialogConnectedModels(props: {
     local.model.favorite().some((item) => item.providerID === value.providerID && item.modelID === value.modelID)
   // Under new designs the detail row shows the price, so the trailing slot only marks favorites.
   const trailing = (model: ModelInfo, favorite: boolean) => {
-    if (newDesigns()) return favorite ? <FavoriteMarker /> : undefined
-    return isFreeModel(model) ? "Free" : undefined
+    const facts = localFacts(model)
+    if (newDesigns()) {
+      if (!favorite) return facts
+      return facts ? (
+        <>
+          {facts} <FavoriteMarker />
+        </>
+      ) : (
+        <FavoriteMarker />
+      )
+    }
+    return facts ?? (isFreeModel(model) ? "Free" : undefined)
   }
   // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
   const freeGroup = (model: ModelInfo) =>
@@ -276,4 +289,15 @@ function DialogConnectedModels(props: {
       current={local.model.current()}
     />
   )
+}
+
+// shiftcode: what decides whether a local model is any use here, since names of quantized builds rarely say.
+function localFacts(model: ModelInfo) {
+  if (!Product.shiftcode || !LocalServer.isLocal(model.settings?.baseURL)) return undefined
+  const facts = [
+    // vLLM doesn't report tool support, so its models are listed without.
+    ...(model.capabilities.tools || model.providerID === "vllm" ? [] : ["no tools"]),
+    ...(model.limit.context > 0 ? [Locale.number(model.limit.context)] : []),
+  ]
+  return facts.length > 0 ? facts.join(" · ") : undefined
 }

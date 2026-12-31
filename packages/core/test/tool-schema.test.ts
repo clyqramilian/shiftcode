@@ -395,6 +395,21 @@ test("Effect schema failures use normalized input issues", async () => {
   )
 })
 
+test("input errors echo only the start of long strings", async () => {
+  const tool: Info = {
+    name: "write",
+    description: "Write a file",
+    input: Schema.Struct({ path: Schema.String, content: Schema.String }),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  const message = (await Effect.runPromise(Effect.flip(execute(tool, { content: "line\n".repeat(4_000) }, context))))
+    .message
+  expect(message).toContain("- path: Missing key")
+  expect(message).toContain('"content": "line\\nline')
+  expect(message).toContain("(20000 characters)")
+  expect(message.length).toBeLessThan(600)
+})
+
 test("input error prompts limit normalized issues", async () => {
   const input = {
     "~standard": {

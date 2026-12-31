@@ -1,3 +1,4 @@
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
@@ -23,6 +24,7 @@ const addPlugin = Effect.fn(function* (origin: string, interval: Duration.Input 
   const host = yield* PluginHost.make(plugin, "test")
   yield* make(origin, interval).effect(host)
 })
+const shiftcode = Effect.provideService(App.Service, App.make({ channel: "shiftcode" }))
 
 describe("OllamaPlugin", () => {
   it.live("skips unconfigured default local discovery when the location has no local execution plane", () =>
@@ -162,6 +164,235 @@ describe("OllamaPlugin", () => {
           expect((yield* modelState.get(providerID, modelID))?.limit.context).toBe(65_536)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("reports the context the server serves, never the trained maximum", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const trained = { "qwen35.context_length": 262_144 }
+        const shown: Record<string, Record<string, unknown>> = {
+          // Ollama 0.40.26, captured from a model whose Modelfile sets num_ctx.
+          served: {
+            parameters: 'num_ctx                        4096\nstop                           "<|im_end|>"',
+            serving_context_length: 8192,
+            model_info: trained,
+          },
+          // Servers before serving_context_length.
+          "old-server": { parameters: "temperature 0\nnum_ctx                        16384", model_info: trained },
+          "over-trained": { parameters: "num_ctx 65536", model_info: { "qwen35.context_length": 40_960 } },
+          loaded: { model_info: trained },
+          automatic: { model_info: trained },
+          small: { model_info: { "qwen35.context_length": 2048 } },
+          cloud: { model_info: trained },
+        }
+        return Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            const path = new URL(request.url).pathname
+            if (path === "/api/tags")
+              return Response.json({
+                models: Object.keys(shown).map((name) => ({
+                  ...summary(name, `${name}-digest`),
+                  ...(name === "cloud" ? { remote_host: "https://ollama.com:443", remote_model: "cloud" } : {}),
+                })),
+              })
+            // Found by digest: a loaded model can go by another name.
+            if (path === "/api/ps")
+              return Response.json({
+                models: [{ name: "alias:latest", digest: "loaded-digest", context_length: 24_576 }],
+              })
+            const body = decodeShowRequest(await request.json())
+            return Response.json({ capabilities: ["completion", "tools"], ...shown[body.model] })
+          },
+        })
+      }),
+      (server) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("ollama")
+          const context = (id: string) =>
+            modelState.get(providerID, Model.ID.make(id)).pipe(Effect.map((model) => model?.limit.context))
+          yield* addPlugin(server.url.origin).pipe(shiftcode)
+          yield* eventually(context("served"), (value) => value !== undefined)
+          expect((yield* modelState.get(providerID, Model.ID.make("cloud")))?.canonical).toBe(Provider.ID.make("cloud"))
+          expect((yield* modelState.get(providerID, Model.ID.make("served")))?.canonical).toBeUndefined()
+          expect(
+            yield* Effect.all({
+              served: context("served"),
+              "old-server": context("old-server"),
+              "over-trained": context("over-trained"),
+              loaded: context("loaded"),
+              automatic: context("automatic"),
+              small: context("small"),
+              cloud: context("cloud"),
+            }),
+          ).toEqual({
+            served: 8192,
+            "old-server": 16_384,
+            "over-trained": 40_960,
+            loaded: 24_576,
+            automatic: 32_768,
+            small: 2048,
+            cloud: 262_144,
+          })
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("follows the server's context without asking about every model again", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = {
+          serving: undefined as number | undefined,
+          loaded: undefined as number | undefined,
+          fail: false,
+          showFails: false,
+        }
+        const requests = { ps: 0, show: 0 }
+        return {
+          state,
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: (request) => {
+              const path = new URL(request.url).pathname
+              if (state.fail) return new Response("unavailable", { status: 503 })
+              if (path === "/api/tags") return Response.json({ models: [summary("qwen3:8b", "digest")] })
+              if (path === "/api/ps") {
+                requests.ps++
+                return Response.json({
+                  models: state.loaded ? [{ digest: "digest", context_length: state.loaded }] : [],
+                })
+              }
+              requests.show++
+              if (state.showFails) return new Response("starting", { status: 500 })
+              return Response.json({
+                ...show({ capabilities: ["completion"], context: 262_144 }),
+                ...(state.serving ? { serving_context_length: state.serving } : {}),
+              })
+            },
+          }),
+        }
+      }),
+      ({ state, requests, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("ollama")
+          const context = modelState
+            .get(providerID, Model.ID.make("qwen3:8b"))
+            .pipe(Effect.map((model) => model?.limit.context))
+          const becomes = (expected: number) => eventually(context, (value) => value === expected)
+          const polled = Effect.gen(function* () {
+            const start = requests.ps
+            yield* eventually(
+              Effect.sync(() => requests.ps),
+              (count) => count >= start + 3,
+            )
+          })
+          const settle = Effect.fnUntraced(function* (loaded: number | undefined) {
+            state.loaded = loaded
+            yield* polled
+            return yield* context
+          })
+          yield* addPlugin(server.url.origin, "5 millis").pipe(shiftcode)
+          yield* becomes(32_768)
+
+          // Another client's own size is not what a request without one gets, whether or not that is known yet.
+          expect(yield* settle(2048)).toBe(32_768)
+          expect(yield* settle(262_144)).toBe(262_144)
+          expect(yield* settle(2048)).toBe(262_144)
+          expect(yield* settle(8192)).toBe(262_144)
+          expect(yield* settle(undefined)).toBe(262_144)
+          // Ollama falls back to a smaller automatic size when the machine runs out of memory.
+          expect(yield* settle(32_768)).toBe(32_768)
+
+          // An automatic size is known once the model is loaded, and kept when it unloads.
+          state.loaded = 4096
+          yield* becomes(4096)
+          yield* polled
+          const settled = requests.show
+          state.loaded = undefined
+          yield* polled
+          expect(yield* context).toBe(4096)
+          expect(requests.show).toBe(settled)
+
+          // Restarted with OLLAMA_CONTEXT_LENGTH between two polls: the loaded size no longer matches.
+          state.serving = 65_536
+          state.loaded = 65_536
+          yield* becomes(65_536)
+          yield* polled
+          expect(requests.show).toBe(settled + 1)
+
+          // Another client loaded it with its own size, which a request without one doesn't get. Asked once, not per poll.
+          state.loaded = 2048
+          yield* polled
+          expect(yield* context).toBe(65_536)
+          expect(requests.show).toBe(settled + 2)
+
+          // A failed poll may be a restart. A model that can't be asked right away stays as it was, and is asked again.
+          state.fail = true
+          yield* Effect.promise(() => Bun.sleep(30))
+          state.serving = 16_384
+          state.loaded = undefined
+          state.showFails = true
+          state.fail = false
+          yield* polled
+          expect(yield* context).toBe(65_536)
+          state.showFails = false
+          yield* becomes(16_384)
+
+          // Back to automatic: the size from the old setting says nothing about it.
+          state.fail = true
+          yield* Effect.promise(() => Bun.sleep(30))
+          state.serving = undefined
+          state.fail = false
+          yield* becomes(32_768)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.live("offers the thinking levels the model takes", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const thinking: Record<string, unknown> = {
+          levels: { values: ["low", "medium", "high"], default: "medium" },
+          both: { values: [false, true, "max"], default: true },
+          toggle: { values: [false, true], default: true },
+          unknown: undefined,
+          empty: { values: null, default: null },
+        }
+        return Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            if (request.method === "GET")
+              return Response.json({ models: Object.keys(thinking).map((name) => summary(name, `${name}-digest`)) })
+            const body = decodeShowRequest(await request.json())
+            return Response.json({ capabilities: ["completion", "thinking"], thinking: thinking[body.model] })
+          },
+        })
+      }),
+      (server) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const variants = (id: string) =>
+            modelState
+              .get(Provider.ID.make("ollama"), Model.ID.make(id))
+              .pipe(Effect.map((model) => model?.variants.map((variant) => String(variant.id))))
+          yield* addPlugin(server.url.origin)
+          yield* eventually(variants("levels"), (value) => value !== undefined)
+          expect(yield* variants("levels")).toEqual(["low", "medium", "high"])
+          expect(yield* variants("both")).toEqual(["none", "max"])
+          expect(yield* variants("toggle")).toEqual(["none"])
+          expect(yield* variants("unknown")).toEqual([])
+          expect(yield* variants("empty")).toEqual([])
+          expect(
+            (yield* modelState.get(Provider.ID.make("ollama"), Model.ID.make("toggle")))?.variants[0]?.settings,
+          ).toEqual({ reasoningEffort: "none" })
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
     ),
   )
 

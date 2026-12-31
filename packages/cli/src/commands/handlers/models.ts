@@ -1,11 +1,13 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
+import { LocalServer } from "@opencode/util/local-server"
+import { Product } from "@opencode/util/product"
 import { Effect } from "effect"
 import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
-import { reportPluginsNotLoaded, waitForPlugins } from "../../services/plugin-startup"
+import { reportPluginsNotLoaded, waitForModel, waitForPlugins } from "../../services/plugin-startup"
 
 export default Runtime.handler(
   Commands.commands.models,
@@ -17,11 +19,14 @@ export default Runtime.handler(
         headers: Service.headers(server.endpoint),
       })
       yield* waitForPlugins(client, process.cwd())
+      if (Product.shiftcode) yield* waitForModel(client, process.cwd())
       const response = yield* Effect.promise(() => client.model.list({ location: { directory: process.cwd() } }))
       const models = response.data
         .map((model) => `${model.providerID}/${model.id}`)
         .toSorted((a, b) => a.localeCompare(b))
       if (models.length > 0) process.stdout.write(models.join(EOL) + EOL)
+      if (Product.shiftcode && models.length === 0)
+        process.stderr.write(`No model was found. ${LocalServer.NO_MODEL_HELP}${EOL}`)
     },
     Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded),
   ),

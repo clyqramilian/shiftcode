@@ -1,8 +1,9 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
-import { and, desc, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { App } from "../../app.js"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -38,7 +39,9 @@ import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
+import { TextToolCall } from "../text-tool-call.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
+import { ReadToolFileSystem } from "../../tool/read-filesystem.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
@@ -66,6 +69,7 @@ type DrainInput = Parameters<Interface["drain"]>[0]
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const lifecycle = yield* LocationLifecycle.Service
@@ -453,8 +457,18 @@ const layer = Layer.effect(
               signatures.reject(loaded.model)
               return true
             }),
+            noteTextToolCall: noteTextToolCall(sessionID),
           })
-          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
+          .pipe(
+            Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd),
+            // shiftcode: a full page of a file is more than a small window has room for.
+            Effect.provideService(
+              ReadToolFileSystem.PageBytes,
+              App.shiftcode(app)
+                ? ReadToolFileSystem.pageBytes(SessionCompaction.inputWindow(loaded.model.limit))
+                : ReadToolFileSystem.MAX_READ_BYTES,
+            ),
+          )
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
@@ -545,6 +559,9 @@ const layer = Layer.effect(
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
             assistantMessageID = SessionMessage.ID.create()
           }),
+          TextToolCall: Effect.fnUntraced(function* () {
+            assistantMessageID = SessionMessage.ID.create()
+          }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
@@ -563,6 +580,34 @@ const layer = Layer.effect(
         })
         if (completed !== undefined) return completed
       }
+    })
+
+    // shiftcode: at most once per user message, so an answer that ends by quoting a call costs one more step.
+    const noteTextToolCall = Effect.fn("SessionRunner.noteTextToolCall")(function* (sessionID: SessionSchema.ID) {
+      const last = yield* db
+        .select({ type: SessionMessageTable.type })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            or(
+              eq(SessionMessageTable.type, "user"),
+              sql`json_extract(${SessionMessageTable.data}, '$.metadata.notice') = ${TextToolCall.NOTICE}`,
+            ),
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (last?.type === "synthetic") return false
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: TextToolCall.NOTE,
+        description: "A tool call written as text was not run",
+        metadata: { notice: TextToolCall.NOTICE },
+      })
+      return true
     })
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (
@@ -639,6 +684,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    App.node,
     Bus.node,
     Environment.node,
     Flag.node,

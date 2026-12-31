@@ -1,4 +1,5 @@
 import { LocalServer } from "@opencode/util/local-server"
+import { Product } from "@opencode/util/product"
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
@@ -8,6 +9,7 @@ import path from "path"
 import { useTuiPaths } from "./runtime"
 import { useArgs } from "./args"
 import { RGBA } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { readJson, writeJsonAtomic } from "../util/persistence"
 import {
   createModelPreferenceRepository,
@@ -44,6 +46,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const event = useEvent()
     const permission = usePermission()
     const location = useLocation()
+    const renderer = useRenderer()
     // A focused embedded session (such as a /btw side panel) receives model and variant changes instead of the route.
     const [focusedSession, setFocusedSession] = createSignal<string>()
     const routedSessionID = () => (route.data.type === "session" ? route.data.sessionID : undefined)
@@ -234,12 +237,35 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           }
         }
 
-        const model = models()?.find((model) => LocalServer.automatic(model.settings?.baseURL))
+        const model = LocalServer.pick(models() ?? [])
         if (!model) return undefined
         return {
           providerID: model.providerID,
           modelID: model.id,
         }
+      })
+
+      // shiftcode: a mistyped or missing model is replaced by another one, so say so once per model. Local servers are
+      // discovered a moment after start, so it gets some time to appear first.
+      const announced = new Set<string>()
+      const missingModel = createMemo(() => {
+        if (!Product.shiftcode || models() === undefined) return
+        const wanted = args.model ? parse(args.model) : configuredModel()
+        return wanted?.modelID && !isModelValid(wanted) ? `${wanted.providerID}/${wanted.modelID}` : undefined
+      })
+      createEffect(() => {
+        const name = missingModel()
+        if (!name || announced.has(name)) return
+        const timer = renderer.clock.setTimeout(() => {
+          announced.add(name)
+          const used = fallbackModel()
+          toast.show({
+            variant: "warning",
+            message: `${name} is not available.${used ? ` Using ${used.providerID}/${used.modelID} instead.` : ""}`,
+            duration: 10_000,
+          })
+        }, 5_000)
+        onCleanup(() => renderer.clock.clearTimeout(timer))
       })
 
       const newSessionModel = createMemo(() => {
@@ -383,8 +409,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       function parseSelection(value: ModelSelection | undefined) {
         if (!value) {
           return {
-            provider: "Connect a provider",
-            model: "No provider selected",
+            // shiftcode: a local server needs no connecting, only to be running.
+            provider: Product.shiftcode ? "start a local server or see /connect" : "Connect a provider",
+            model: Product.shiftcode ? "No model found" : "No provider selected",
             reasoning: false,
           }
         }

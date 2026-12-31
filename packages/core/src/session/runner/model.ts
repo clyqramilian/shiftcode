@@ -1,5 +1,6 @@
 export * as SessionRunnerModel from "./model.js"
 
+import { LocalServer } from "@opencode/util/local-server"
 import { Product } from "@opencode/util/product"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Model as AIModel } from "@opencode/ai/effect"
@@ -15,30 +16,41 @@ import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 
-// shiftcode: the cloud catalog is off by default; see `PluginInternal.optIn`.
-const CLOUD_HINT = Product.shiftcode
-  ? '. Cloud models are listed only with "plugins": ["opencode.models.dev"] in shiftcode.json.'
-  : ""
+// shiftcode: what an unavailable model could have been. The cloud catalog is off by default, see
+// `PluginInternal.optIn`, but only a provider nobody configured can be missing because of that.
+const hint = (error: { readonly providerID: string; readonly modelID: string; readonly listed?: readonly string[] }) =>
+  Product.shiftcode
+    ? `. ${
+        LocalServer.unavailableHint({ providerID: error.providerID, id: error.modelID }, error.listed) ??
+        'Cloud models are listed only with "plugins": ["opencode.models.dev"] in shiftcode.json.'
+      }`
+    : ""
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
   { sessionID: SessionSchema.ID },
 ) {
   override get message() {
+    if (Product.shiftcode) return `No model is available. ${LocalServer.NO_MODEL_HELP}`
     return `No model is available for session ${this.sessionID}`
   }
 }
 
 export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableError>()(
   "SessionRunnerModel.ModelUnavailableError",
-  { providerID: Provider.ID, modelID: Model.ID },
+  {
+    providerID: Provider.ID,
+    modelID: Model.ID,
+    /** shiftcode: the models the provider does have. Absent when there is no such provider. */
+    listed: Schema.optional(Schema.Array(Schema.String)),
+  },
 ) {
   override get message() {
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use google-vertex/${this.modelID} instead.`
-    return `Model unavailable: ${this.providerID}/${this.modelID}${CLOUD_HINT}`
+    return `Model unavailable: ${this.providerID}/${this.modelID}${hint(this)}`
   }
 }
 export type Error = ModelNotSelectedError | ModelUnavailableError | ModelResolver.Error
@@ -102,6 +114,18 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
+    const unavailable = Effect.fnUntraced(function* (
+      ref: Model.Ref,
+      available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
+    ) {
+      const missing = { providerID: ref.providerID, modelID: ref.id }
+      if (!Product.shiftcode) return yield* new ModelUnavailableError(missing)
+      const listed = (yield* available())
+        .filter((model) => model.providerID === ref.providerID)
+        .map((model) => model.id)
+      const known = listed.length > 0 || (yield* providers.get(ref.providerID)) !== undefined
+      return yield* new ModelUnavailableError(known ? { ...missing, listed } : missing)
+    })
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -118,7 +142,7 @@ const layer = Layer.effect(
         const named = (yield* providers.get(session.model.providerID))?.experimental?.identity
         if (named !== undefined)
           yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
-        return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
+        return yield* unavailable(session.model, available)
       }
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
@@ -152,7 +176,7 @@ const layer = Layer.effect(
         // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
         const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
         if (resolved) return resolved
-        return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
+        return yield* unavailable(model, available)
       }),
     })
   }),

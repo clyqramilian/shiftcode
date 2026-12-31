@@ -5,11 +5,13 @@ export * as ShiftCodePlugin from "./shiftcode.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionContext } from "@opencode/plugin/effect/session"
+import type { Tool } from "@opencode/schema/tool"
 import { LocalServer } from "@opencode/util/local-server"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { App } from "../app.js"
+import { CodeModeTool } from "../codemode/tool.js"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { Instructions } from "../instructions/index.js"
@@ -18,7 +20,14 @@ import { Provider } from "../provider.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionStuck } from "../session/stuck.js"
 import { SessionTitle } from "../session/title.js"
+import { ToolAlias } from "../tool/alias.js"
 import { McpTool } from "../tool/mcp.js"
+import { EditTool } from "../tool/plugin/edit.js"
+import { GlobTool } from "../tool/plugin/glob.js"
+import { GrepTool } from "../tool/plugin/grep.js"
+import { ReadTool } from "../tool/plugin/read.js"
+import { ShellTool } from "../tool/plugin/shell.js"
+import { WriteTool } from "../tool/plugin/write.js"
 import { normalizeContent } from "../tool/runtime.js"
 import { Wildcard } from "../util/wildcard.js"
 import type { PluginInternal } from "./internal.js"
@@ -224,47 +233,32 @@ export const Stuck = define({
         event.messages.push({
           text: verdict.level === "stop" ? SessionStuck.stop(verdict.signal) : SessionStuck.nudge(verdict.signal),
           description: `Stuck check: ${verdict.signal.summary}`,
-          metadata: SessionStuck.metadata(verdict.level),
+          metadata: SessionStuck.metadata(verdict.level, verdict.signal),
         })
       }).pipe(Effect.catch((error) => Effect.logWarning("stuck check failed", { cause: error }))),
     )
   }),
 } satisfies PluginInternal.InternalPlugin)
 
-const PATH = { file_path: "path", filePath: "path", filename: "path", file: "path", absolute_path: "path" }
-const SHELL = { cmd: "command", script: "command", timeout_ms: "timeout", cwd: "workdir" }
-/** Argument names other harnesses taught models, by tool. Used only when the tool's own name is missing. */
-const ALIASES: Record<string, Record<string, string>> = {
-  read: { ...PATH, start_line: "offset", max_lines: "limit" },
-  write: { ...PATH, contents: "content", file_text: "content", text: "content" },
-  edit: {
-    ...PATH,
-    old_string: "oldString",
-    old_str: "oldString",
-    oldText: "oldString",
-    new_string: "newString",
-    new_str: "newString",
-    newText: "newString",
-    replace_all: "replaceAll",
-  },
-  grep: { query: "pattern", regex: "pattern", glob: "include", directory: "path", case_sensitive: "caseSensitive" },
-  glob: { directory: "path" },
-  shell: SHELL,
-  bash: SHELL,
-}
-
 /** The most of an edit's diff the model gets back. */
 const DIFF_LIMIT = 3_000
 
-/** Accepts common argument names from other harnesses, and answers an edit with the lines it changed. */
+/** Accepts common tool and argument names from other harnesses, and answers an edit with the lines it changed. */
 export const Tools = define({
   id: "shiftcode.tools",
   effect: Effect.fn("ShiftCodePlugin.Tools")(function* (ctx) {
     if (!App.shiftcode(yield* App.Service)) return
     yield* ctx.tool.hook("execute.before", (event) =>
-      Effect.sync(() => {
-        const aliases = ALIASES[event.tool.toLowerCase()]
-        if (aliases && isRecord(event.input)) event.input = rename(event.input, aliases)
+      Effect.gen(function* () {
+        const called = event.tool
+        // A call the request has a tool for comes with it. The registry checks what the renamed call may reach.
+        const tools = event.info ? [] : yield* ctx.tool.list()
+        if (event.info === undefined) event.tool = registered(tools, called)
+        // Only a built-in tool's arguments have aliases, so not those of an MCP tool that happens to be named `ls`, or
+        // of a plugin's tool that replaces `shell`.
+        const tool = event.info ?? tools.find((tool) => tool.id === event.tool)
+        if (isRecord(event.input) && tool && isBuiltIn(event.tool, tool))
+          event.input = ToolAlias.input(called, event.input)
       }),
     )
     yield* ctx.tool.hook("execute.after", (event) =>
@@ -286,8 +280,10 @@ const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@ai-sdk
 /**
  * Defaults for model servers on this machine or network, whichever engine they run. Such a server can process a long
  * prompt for minutes before it answers, so there is no response-header timeout, and OpenAI-compatible ones are asked to
- * stream their progress (`return_progress`, from llama.cpp; servers that don't know the field ignore it). Settings the
- * user configured win. Nothing here starts, probes or requires a server.
+ * stream their progress (`return_progress`, from llama.cpp; servers that don't know the field ignore it). Their output
+ * may arrive unparsed (`unparsedOutput`): a leading `<think>` block is reasoning, and a tool call written as text gets a
+ * note that it was not run.
+ * Settings the user configured win. Nothing here starts, probes or requires a server.
  */
 export const LocalServers = define({
   id: "shiftcode.local-servers",
@@ -301,6 +297,8 @@ export const LocalServers = define({
         editor.update(provider.id, (draft) => {
           draft.settings = { ...settings, headerTimeout: settings.headerTimeout ?? false }
           if (!COMPATIBLE.has(Provider.packageName(provider.package) ?? "")) return
+          const unparsed = { unparsedOutput: true }
+          draft.compatibility = { ...provider.compatibility, ...unparsed }
           const { return_progress: _, ...body } = provider.body ?? {}
           // Some servers reject the field even when it is false, so turning it off leaves it out.
           draft.body = progress === false ? body : { ...body, return_progress: true }
@@ -329,13 +327,31 @@ export function localTitle(text: string) {
   return cut.charAt(0).toUpperCase() + cut.slice(1)
 }
 
-function rename(input: Record<string, unknown>, aliases: Record<string, string>) {
-  return Object.keys(input).reduce<Record<string, unknown>>((result, key) => {
-    const name = Object.hasOwn(aliases, key) ? aliases[key]! : key
-    if (name !== key && (Object.hasOwn(input, name) || Object.hasOwn(result, name))) return result
-    result[name] = input[key]
-    return result
-  }, {})
+/** The registered tool a call means: by its own name, that name in another case, or another harness's name for it. */
+function registered(tools: ReadonlyArray<Tool.Info & { readonly id: string }>, called: string) {
+  if (tools.some((tool) => tool.id === called || CodeModeTool.qualifiedName(tool) === called)) return called
+  const same = tools.filter((tool) => tool.id.toLowerCase() === called.toLowerCase())
+  if (same.length === 1) return same[0]!.id
+  const alias = ToolAlias.tool(called)
+  return tools.some((tool) => tool.id === alias) ? alias : called
+}
+
+const BUILT_IN = new Map<string, Schema.Struct.Fields>([
+  [ReadTool.name, ReadTool.Input.fields],
+  [WriteTool.name, WriteTool.Input.fields],
+  [EditTool.name, EditTool.Input.fields],
+  [GrepTool.name, GrepTool.Input.fields],
+  [GlobTool.name, GlobTool.Input.fields],
+  [ShellTool.name, ShellTool.Input.fields],
+])
+
+/** Whether the tool under this name is the built-in one: it takes the very same fields, perhaps next to others. */
+function isBuiltIn(name: string, tool: Tool.Info) {
+  const expected = BUILT_IN.get(name)
+  const input = tool.input
+  if (!expected || !Schema.isSchema(input) || !("fields" in input) || !isRecord(input.fields)) return false
+  const fields = input.fields
+  return Object.entries(expected).every(([key, field]) => fields[key] === field)
 }
 
 /** The hunks of an edit's patch, without the file header the model has no use for. */

@@ -1,10 +1,14 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
+import { LocalServer } from "@opencode/util/local-server"
 import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
+import { Provider } from "../../provider.js"
+import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
@@ -17,6 +21,10 @@ export type LocalModel = {
   readonly tools?: boolean
   readonly vision?: boolean
   readonly context?: number | null
+  /** Values the server takes for `reasoning_effort`. */
+  readonly efforts?: readonly string[]
+  /** shiftcode: a cloud answers for this model, not the server that lists it. */
+  readonly cloud?: boolean
   /** Decision models answer typed questions through the host's System One endpoint (`/v1/systemone`). */
   readonly type?: "chat" | "decision"
 }
@@ -33,6 +41,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
   readonly name: string
   readonly origin: string
   readonly stripPathSuffix?: RegExp
+  /** Whether config makes looking at the default origin unnecessary. A configured `baseURL` is always used. */
+  readonly skip?: (entries: readonly Entry[]) => boolean
   readonly discover: (client: LocalDiscoveryClient) => Effect.Effect<readonly Discovered[], unknown>
   readonly model: (item: NoInfer<Discovered>) => LocalModel
 }) {
@@ -47,10 +57,13 @@ export function createLocalProviderPlugin<Discovered>(input: {
       effect: Effect.fn(function* (ctx) {
         const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
         const config = yield* Config.Service
+        const shiftcode = App.shiftcode(yield* App.Service)
         const environment = yield* Effect.serviceOption(Environment.Service)
         const remote = Option.isSome(environment) && !environment.value.local
         const defaultOrigin = origin ?? (remote ? undefined : input.origin)
-        const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
+        const read = (entries: readonly Entry[]) =>
+          configured(entries, input.providerID, input.skip?.(entries) ? undefined : defaultOrigin, suffix)
+        const source = { current: read(yield* config.entries()) }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
         yield* ctx.integration.transform((integrations) => {
@@ -87,6 +100,15 @@ export function createLocalProviderPlugin<Discovered>(input: {
                 output: ["text"],
               }
               if (typeof spec.context === "number" && spec.context > 0) model.limit.context = spec.context
+              if (spec.efforts?.length)
+                model.variants = [
+                  ...Variant.resolve(
+                    { ...model, package: "@opencode/ai/providers/openai-compatible" },
+                    Variant.supports({ supported: true, effort: spec.efforts }),
+                  ),
+                ]
+              // shiftcode: `LocalServer.pick` never chooses one of these by itself.
+              if (shiftcode && spec.cloud) model.canonical = Provider.ID.make(LocalServer.CLOUD)
               if (spec.type !== "decision") return
               model.type = "decision"
               model.package = "@opencode/ai/providers/openai-compatible/decisions"
@@ -114,7 +136,9 @@ export function createLocalProviderPlugin<Discovered>(input: {
                 apiKey,
                 models: cached && cached.apiKey === apiKey ? cached.models : undefined,
               })
-              const models = yield* input.discover(createClient(http, current.root, apiKey, current.endpoint))
+              const models = yield* input.discover(
+                createClient(http, current.root, apiKey, current.endpoint, shiftcode),
+              )
               discovery.set(current.root, { checked: Date.now(), apiKey, models })
               return { source: current, connected, models }
             }),
@@ -168,7 +192,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
         const reload = Effect.fn("LocalProviderPlugin.reload")(function* () {
-          const next = configured(yield* config.entries(), input.providerID, defaultOrigin, suffix)
+          const next = read(yield* config.entries())
           if (
             next.baseURL === source.current.baseURL &&
             next.apiKey === source.current.apiKey &&
@@ -198,6 +222,7 @@ function createClient(
   root: string,
   apiKey: string | undefined,
   endpoint: (path: string) => string,
+  shiftcode: boolean,
 ) {
   const auth = (request: HttpClientRequest.HttpClientRequest) =>
     apiKey
@@ -206,6 +231,8 @@ function createClient(
   return {
     root,
     apiKey,
+    /** Whether to estimate the context of a model that isn't loaded. Upstream takes the trained maximum. */
+    shiftcode,
     get: (path: string) =>
       http.execute(auth(HttpClientRequest.get(endpoint(path)))).pipe(Effect.timeout(requestTimeout)),
     getJson: <A, I>(path: string, schema: Schema.Codec<A, I>) =>

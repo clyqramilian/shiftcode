@@ -137,6 +137,27 @@ describe("Ripgrep", () => {
     ),
   )
 
+  it.live("matches absolute globs under the searched directory", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(path.join(tmp.path, "a.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "src", "a.ts"), "needle\n"),
+          ]),
+        )
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, limit: 20 }
+
+        expect((yield* ripgrep.glob({ ...input, pattern: path.join(tmp.path, "src", "*.ts") })).length).toBe(1)
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle", include: path.join(tmp.path, "a.ts") })
+        expect(matches.map((match) => String(match.entry.path))).toEqual(["a.ts"])
+        expect(yield* ripgrep.glob({ ...input, pattern: `${tmp.path}-other/*.ts` })).toEqual([])
+      }),
+    ),
+  )
+
   it.live("greps lines that are not valid UTF-8", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

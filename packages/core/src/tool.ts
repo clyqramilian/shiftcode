@@ -193,6 +193,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
+    const app = yield* App.Service
     const image = yield* Image.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
@@ -719,6 +720,15 @@ const layer = Layer.effect(
                   !input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
               const initialCodemode =
                 codemode !== undefined && initialName !== "execute" && !direct.has(initialName) && offersExecute()
+              // shiftcode: a small model that called a tool by a wrong name rarely looks back at the list on its own.
+              const unavailable = (message: string) => {
+                const names = input.definitions ? Array.from(input.definitions.keys()) : Array.from(direct.keys())
+                if (!App.shiftcode(app) || names.length === 0) return new Tool.Error({ message })
+                const more = names.length > NAMED_TOOLS ? ` and ${names.length - NAMED_TOOLS} more` : ""
+                return new Tool.Error({
+                  message: `${message.replace(/\.$/, "")}. Available tools: ${names.slice(0, NAMED_TOOLS).join(", ")}${more}.`,
+                })
+              }
               const event = yield* beforeExecute(
                 input.call.name,
                 initial,
@@ -728,7 +738,7 @@ const layer = Layer.effect(
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
-                return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+                return yield* unavailable(`Tool is not available for this request: ${event.tool}`)
               const name = requested?.name ?? event.tool
               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
               // a plugin, runs as a Code Mode call when the request offered execute.
@@ -781,9 +791,9 @@ const layer = Layer.effect(
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
-              return yield* new Tool.Error({
-                message: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
-              })
+              return yield* unavailable(
+                `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
+              )
             }),
             ...(codemode === undefined
               ? {}
@@ -942,6 +952,9 @@ export const codeModeAvailable = (policy: PermissionPolicy.Policy) =>
 
 const CATALOG_CACHE_LIMIT = 32
 
+/** The most tools an error names. Connected MCP servers can add over a hundred. */
+const NAMED_TOOLS = 40
+
 const formatSchemaIssue = SchemaIssue.makeFormatterDefault()
 
 function schemaMakeError(error: unknown) {
@@ -1011,6 +1024,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    App.node,
     PluginHooks.node,
     Image.node,
     Permission.node,

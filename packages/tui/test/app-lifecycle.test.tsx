@@ -1160,9 +1160,10 @@ test.each([false, true])("uses the resolved launch directory for new prompts (fa
   expect(
     requests
       .slice(1)
-      .filter((url) => url.searchParams.has("location[directory]"))
-      .every((url) => url.searchParams.get("location[directory]") === target),
-  ).toBe(true)
+      .filter((url) => ![null, target].includes(url.searchParams.get("location[directory]")))
+      // The URLs, so that a failure says which request went elsewhere.
+      .map((url) => url.href),
+  ).toEqual([])
 })
 
 test("error investigations repeatedly seed editable home drafts without creating sessions", async () => {
